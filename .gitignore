@@ -1,0 +1,28 @@
+# Local device backups, dumps & personal data (NEVER commit!)
+backups/
+*.img
+*.bin
+*.raw
+*.ab
+*.tar
+*.tar.gz
+*.tar.xz
+*.zip
+
+# Benchmarks & temporary scratch
+.perf-bench/
+work/
+scratch/
+
+# Android / LineageOS source trees & build outputs
+lineage-21.0/
+src/
+out/
+.repo/
+ccache/
+
+# Python / OS noise
+__pycache__/
+*.pyc
+.DS_Store
+*.log
