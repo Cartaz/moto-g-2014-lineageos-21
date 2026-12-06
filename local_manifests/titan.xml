@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- Motorola Moto G 2014 (titan / MSM8226) on LineageOS-UL 21.0 (Android 14)
+       Base manifest: LineageOS-UL/android -b lineage-21.0
+       (Already includes hardware/qcom-caf/msm8974/{audio,display,media},
+        system/tools/dtbtool, device/qcom/sepolicy-legacy,
+        packages/resources/devicesettings, and GCC 4.9 arm-linux-androideabi.) -->
+  <remote name="gh" fetch="https://github.com" />
+
+  <project path="kernel/motorola/msm8226" name="Moto-Legacy/android_kernel_motorola_msm8226" remote="gh" revision="lineage-23.2" clone-depth="1" />
+  <project path="device/motorola/msm8226-common" name="Moto-Legacy/android_device_motorola_msm8226-common" remote="gh" revision="lineage-23.2" clone-depth="1" />
+  <project path="vendor/motorola" name="Moto-Legacy/proprietary_vendor_motorola" remote="gh" revision="lineage-23.2" clone-depth="1" />
+</manifest>

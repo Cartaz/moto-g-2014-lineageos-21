@@ -1,0 +1,12 @@
+# system.prop for titan (Moto G 2014) on LineageOS 21 (Android 14)
+
+# Audio
+ro.audio.monitorRotation=1
+ro.config.vc_call_vol_steps=8
+
+# Low-RAM (1 GB / ~885 MB usable) & Linux 3.4 LMKD compatibility (no kernel PSI)
+ro.config.low_ram=true
+ro.lmk.use_psi=false
+ro.lmk.use_minfree_levels=true
+ro.lmk.kill_heaviest_task=true
+ro.lmk.kill_timeout_ms=100

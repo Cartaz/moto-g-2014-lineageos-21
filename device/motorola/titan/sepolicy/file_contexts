@@ -1,0 +1,3 @@
+# Retrofit dynamic partitions: super spans system and cache
+/dev/block/bootdevice/by-name/cache             u:object_r:super_block_device:s0
+/dev/block/platform/msm_sdcc\.1/by-name/cache   u:object_r:super_block_device:s0

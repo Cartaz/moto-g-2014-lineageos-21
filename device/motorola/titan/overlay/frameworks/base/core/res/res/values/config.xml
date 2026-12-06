@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <!-- Minimum allowable screen brightness to prevent black screen -->
+    <integer name="config_screenBrightnessDark">10</integer>
+
+    <!-- RadioAccessFamilies supported by titan (UMTS/GSM) -->
+    <string translatable="false" name="config_radio_access_family">GSM | WCDMA</string>
+</resources>
