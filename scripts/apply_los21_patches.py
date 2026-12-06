@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""Apply idempotent Linux 3.4 + retrofit dynamic partition patches to LineageOS-UL 21.0
+and sync device/motorola/titan into the build tree."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROJ = Path(__file__).resolve().parent.parent
+SRC = Path(os.environ.get("LOS21_SRC", "/home/francesco/android/lineage-21.0"))
+MOTO_PATCHES = PROJ / "work" / "refs" / "moto-legacy-patches"
+
+
+def run(cmd, cwd=None, check=True):
+    return subprocess.run(cmd, cwd=cwd, check=check, text=True, capture_output=True)
+
+
+def apply_git_patch(repo_rel: str, patch_path: Path):
+    repo_dir = SRC / repo_rel
+    # Check if already applied (reverse check succeeds)
+    rev = run(["git", "apply", "--reverse", "--check", str(patch_path)], cwd=repo_dir, check=False)
+    if rev.returncode == 0:
+        print(f"  [SKIP]    {repo_rel}: {patch_path.name} (already applied)")
+        return
+    chk = run(["git", "apply", "--check", str(patch_path)], cwd=repo_dir, check=False)
+    if chk.returncode != 0:
+        raise RuntimeError(f"Patch failed check: {repo_rel} <- {patch_path.name}\n{chk.stderr}")
+    run(["git", "apply", str(patch_path)], cwd=repo_dir)
+    print(f"  [APPLIED] {repo_rel}: {patch_path.name}")
+
+
+def patch_file(path: Path, marker: str, target: str, replacement: str, label: str):
+    txt = path.read_text()
+    if marker in txt:
+        print(f"  [SKIP]    {label} (already applied)")
+        return
+    if target not in txt:
+        raise RuntimeError(f"Target not found for {label} in {path}:\n{target[:200]}")
+    path.write_text(txt.replace(target, replacement, 1))
+    print(f"  [PATCHED] {label}")
+
+
+def main():
+    if not (SRC / "build/make/core/Makefile").exists():
+        sys.exit(f"ERROR: LineageOS 21 tree not found at {SRC}")
+
+    print("=== 1. Syncing device/motorola/titan ===")
+    dst_titan = SRC / "device/motorola/titan"
+    if dst_titan.exists():
+        shutil.rmtree(dst_titan)
+    shutil.copytree(PROJ / "device/motorola/titan", dst_titan)
+    print(f"  [SYNCED]  {dst_titan}")
+
+    print("=== 2. Adapting msm8226-common, titan-vendor, and titan_defconfig ===")
+    patch_file(
+        SRC / "device/motorola/msm8226-common/BoardConfigCommon.mk",
+        "TARGET_KERNEL_CLANG_VERSION := r487747c",
+        "TARGET_KERNEL_CLANG_VERSION := r563880c",
+        "TARGET_KERNEL_CLANG_VERSION := r487747c",
+        "msm8226-common: clang version r487747c for LOS 21",
+    )
+
+    titan_vendor = SRC / "vendor/motorola/titan/titan-vendor.mk"
+    tv_txt = titan_vendor.read_text()
+    if ":system/vendor/" in tv_txt:
+        titan_vendor.write_text(tv_txt.replace(":system/vendor/", ":$(TARGET_COPY_OUT_VENDOR)/"))
+        print("  [PATCHED] vendor/motorola/titan/titan-vendor.mk (:$(TARGET_COPY_OUT_VENDOR)/)")
+    else:
+        print("  [SKIP]    vendor/motorola/titan/titan-vendor.mk (already updated)")
+
+    titan_defconfig = SRC / "kernel/motorola/msm8226/arch/arm/configs/titan_defconfig"
+    td_txt = titan_defconfig.read_text()
+    if "CONFIG_IKCONFIG_PROC=y" not in td_txt:
+        assert "CONFIG_IKCONFIG=y\n" in td_txt
+        titan_defconfig.write_text(
+            td_txt.replace("CONFIG_IKCONFIG=y\n", "CONFIG_IKCONFIG=y\nCONFIG_IKCONFIG_PROC=y\n", 1)
+        )
+        print("  [PATCHED] kernel titan_defconfig (+CONFIG_IKCONFIG_PROC=y)")
+    else:
+        print("  [SKIP]    kernel titan_defconfig (already has CONFIG_IKCONFIG_PROC=y)")
+
+    # Disable Android.bp/Android.mk of unrelated devices inside vendor/motorola/
+    for sub in sorted((SRC / "vendor/motorola").iterdir()):
+        if not sub.is_dir() or sub.name in ("titan", "msm8226-common", "qcom-common"):
+            continue
+        for mf in ("Android.bp", "Android.mk"):
+            p = sub / mf
+            if p.exists():
+                p.rename(sub / f"{mf}.disabled")
+
+    # Rename colliding unused AOSP wifihal_qcom_defaults so LineageOS-UL qcom-caf libwifi-hal-qcom resolves cleanly
+    patch_file(
+        SRC / "hardware/qcom/wlan/Android.bp",
+        'name: "libwifi-hal-qcom-aosp-unused",',
+        'wifihal_qcom_defaults {\n    name: "libwifi-hal-qcom",',
+        'wifihal_qcom_defaults {\n    name: "libwifi-hal-qcom-aosp-unused",',
+        "hardware/qcom/wlan/Android.bp (avoid colliding with qcom-caf libwifi-hal-qcom)",
+    )
+
+    # Remove duplicate libcnefeatureconfig (LineageOS-UL provides external/connectivity/cnefeatureconfig)
+    compat_bp = SRC / "device/motorola/msm8226-common/compat/Android.bp"
+    cb_txt = compat_bp.read_text()
+    cut = cb_txt.find("// libcneapiclient")
+    if cut != -1:
+        compat_bp.write_text(cb_txt[:cut])
+        print("  [PATCHED] msm8226-common/compat/Android.bp (drop duplicate libcnefeatureconfig)")
+
+    # Align msm8226-common Lights HAL (HIDL 2.0 + lights.msm8226) and WiFi HAL (HIDL 1.6) to LineageOS-UL 21.0
+    patch_file(
+        SRC / "device/motorola/msm8226-common/msm8226.mk",
+        "android.hardware.light@2.0-service",
+        "# Lights\nPRODUCT_PACKAGES += \\\n    android.hardware.light-service.lineage",
+        "# Lights\nPRODUCT_PACKAGES += \\\n    android.hardware.light@2.0-impl \\\n    android.hardware.light@2.0-service \\\n    lights.msm8226",
+        "msm8226.mk (Lights HAL -> light@2.0 + lights.msm8226)",
+    )
+    patch_file(
+        SRC / "device/motorola/msm8226-common/msm8226.mk",
+        "android.hardware.wifi@1.0-service",
+        "# WiFi HAL\nPRODUCT_PACKAGES += \\\n    android.hardware.wifi-service",
+        "# WiFi HAL (HIDL 1.6 for LineageOS-UL legacy libhardware_legacy)\nPRODUCT_PACKAGES += \\\n    android.hardware.wifi@1.0-service",
+        "msm8226.mk (WiFi HAL -> HIDL 1.6)",
+    )
+    patch_file(
+        SRC / "device/motorola/msm8226-common/manifest.xml",
+        "<name>android.hardware.light</name>",
+        "</manifest>",
+        """    <hal format="hidl">
+        <name>android.hardware.light</name>
+        <transport>hwbinder</transport>
+        <version>2.0</version>
+        <interface>
+            <name>ILight</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>""",
+        "msm8226-common/manifest.xml (+android.hardware.light@2.0)",
+    )
+    patch_file(
+        SRC / "device/motorola/msm8226-common/liblight/Android.mk",
+        "libhardware_headers",
+        "LOCAL_SHARED_LIBRARIES := liblog",
+        "LOCAL_SHARED_LIBRARIES := liblog\nLOCAL_HEADER_LIBRARIES := libhardware_headers",
+        "msm8226-common/liblight/Android.mk (+libhardware_headers)",
+    )
+    bst_opts = SRC / "device/motorola/msm8226-common/libsensors/bst/tools/options.mk"
+    bo_txt = bst_opts.read_text()
+    idx = bo_txt.find("\ninstall:\n")
+    if idx != -1:
+        bst_opts.write_text(bo_txt[:idx] + "\n")
+        print("  [PATCHED] libsensors/bst/tools/options.mk (drop legacy standalone install: target)")
+
+    se_fc = SRC / "device/motorola/msm8226-common/sepolicy-vendor/file_contexts"
+    if "tee_service_contexts_file" in se_fc.read_text():
+        se_fc.write_text("".join(l for l in se_fc.read_text().splitlines(True) if "tee_service_contexts_file" not in l))
+        print("  [PATCHED] sepolicy-vendor/file_contexts (drop Android 15+ tee_service_contexts_file)")
+
+    print("=== 3. Applying clean upstream Moto-Legacy patches ===")
+    clean_patches = [
+        ("art", "art/0001-jit-Fall-back-to-ashmem-for-the-private-region-witho.patch"),
+        ("bionic", "bionic/0004-libc-Fall-back-to-epoll_pwait-without-epoll_pwait2.patch"),
+        ("system/apex", "system/apex/0001-Disable-O_DIRECT-for-old-kernels.patch"),
+        ("build/make", "build/make/0002-releasetools-Build-full-non-A-B-OTAs-without-a-recov.patch"),
+        ("build/make", "build/make/0003-core-Pass-the-cache-size-to-non-A-B-OTAs-without-a-c.patch"),
+        ("build/make", "build/make/0007-dex_preopt_config-Pass-WITH_DEXPREOPT_BOOT_IMG_AND_S.patch"),
+        ("build/make", "build/make/0008-dex_preopt_odex_install-Skip-the-uses-libraries-chec.patch"),
+        ("build/make", "build/make/0009-dex_preopt_odex_install-Honor-WITH_DEXPREOPT_BOOT_IM.patch"),
+        ("build/make", "build/make/0010-dex_preopt_odex_install-Preopt-the-speed-apps-with-t.patch"),
+        ("build/make", "build/make/0012-check_partition_sizes-Allow-non-A-B-retrofit-dynamic.patch"),
+    ]
+    for repo_rel, p_rel in clean_patches:
+        apply_git_patch(repo_rel, MOTO_PATCHES / p_rel)
+
+    print("=== 4. Applying Android 14 adapted Linux 3.4 & retrofit-super patches ===")
+
+    # 4a. bionic: fstat() O_PATH emulation for Linux < 3.6
+    fstat_cpp = SRC / "bionic/libc/bionic/fstat.cpp"
+    if not fstat_cpp.exists():
+        fstat_cpp.write_text(
+            '''/*
+ * Copyright (C) 2026 The LineageOS Project
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+
+#include "private/FdPath.h"
+
+#if !defined(__LP64__)
+
+extern "C" int __fstat64(int, struct stat64*);
+
+// Linux < 3.6 can't fstat() O_PATH file descriptors (EBADF). Emulate it
+// through /proc/self/fd like fchmod() does, as realpath() and others rely
+// on it.
+int fstat64(int fd, struct stat64* st) {
+  int saved_errno = errno;
+  int result = __fstat64(fd, st);
+  if (result == 0 || errno != EBADF) {
+    return result;
+  }
+
+  int fd_flag = fcntl(fd, F_GETFL);
+  if (fd_flag == -1 || (fd_flag & O_PATH) == 0) {
+    errno = EBADF;
+    return -1;
+  }
+
+  errno = saved_errno;
+  return stat64(FdPath(fd).c_str(), st);
+}
+__strong_alias(fstat, fstat64);
+
+#endif
+'''
+        )
+        print("  [CREATED] bionic/libc/bionic/fstat.cpp")
+    else:
+        print("  [SKIP]    bionic/libc/bionic/fstat.cpp (exists)")
+
+    patch_file(
+        SRC / "bionic/libc/Android.bp",
+        '"bionic/fstat.cpp",',
+        '        "bionic/fchmod.cpp",\n        "bionic/fchmodat.cpp",',
+        '        "bionic/fchmod.cpp",\n        "bionic/fstat.cpp",\n        "bionic/fchmodat.cpp",',
+        "bionic/libc/Android.bp (+fstat.cpp)",
+    )
+    patch_file(
+        SRC / "bionic/libc/SYSCALLS.TXT",
+        "int __fstat64:fstat64(int, struct stat*) lp32",
+        "int fstat64|fstat:fstat64(int, struct stat*) lp32",
+        "int __fstat64:fstat64(int, struct stat*) lp32",
+        "bionic/libc/SYSCALLS.TXT (__fstat64 lp32)",
+    )
+
+    # 4b. system/core: tombstoned O_TMPFILE fallback for Linux < 3.11
+    tomb = SRC / "system/core/debuggerd/tombstoned/tombstoned.cpp"
+    patch_file(
+        tomb,
+        "static bool g_no_tmpfile",
+        "static InterceptManager* intercept_manager;\n",
+        "static InterceptManager* intercept_manager;\n\n// Set when the kernel lacks O_TMPFILE (Linux < 3.11).\nstatic bool g_no_tmpfile = false;\n",
+        "tombstoned: g_no_tmpfile flag",
+    )
+    patch_file(
+        tomb,
+        "Linux < 3.11 has no O_TMPFILE",
+        '    result.fd.reset(openat(dir_fd_, ".", O_WRONLY | O_APPEND | O_TMPFILE | O_CLOEXEC, 0660));\n    if (result.fd == -1) {',
+        '''    result.fd.reset(openat(dir_fd_, ".", O_WRONLY | O_APPEND | O_TMPFILE | O_CLOEXEC, 0660));
+    if (result.fd == -1 && (errno == EOPNOTSUPP || errno == EISDIR || errno == EINVAL)) {
+      // Linux < 3.11 has no O_TMPFILE: use a named temporary file, which
+      // rename_tombstone_fd() renames into place instead of linking it.
+      static unsigned tmp_counter = 0;
+      g_no_tmpfile = true;
+      std::string name = StringPrintf(".tmp_%s%u", file_name_prefix_.c_str(), tmp_counter++);
+      unlinkat(dir_fd_, name.c_str(), 0);
+      result.fd.reset(openat(dir_fd_, name.c_str(),
+                             O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 0660));
+    }
+    if (result.fd == -1) {''',
+        "tombstoned: create_temporary_file fallback",
+    )
+    patch_file(
+        tomb,
+        "if (g_no_tmpfile)",
+        '  std::string fd_path = StringPrintf("/proc/self/fd/%d", fd.get());\n  rc = linkat(AT_FDCWD, fd_path.c_str(), dirfd.get(), path.c_str(), AT_SYMLINK_FOLLOW);',
+        '''  std::string fd_path = StringPrintf("/proc/self/fd/%d", fd.get());
+  if (g_no_tmpfile) {
+    // Named temporary file (no O_TMPFILE): move it into place.
+    char tmp_path[PATH_MAX];
+    ssize_t len = readlink(fd_path.c_str(), tmp_path, sizeof(tmp_path) - 1);
+    if (len == -1) {
+      PLOG(ERROR) << "failed to resolve temporary tombstone for " << path;
+      return false;
+    }
+    tmp_path[len] = '\\0';
+    if (renameat(AT_FDCWD, tmp_path, dirfd.get(), path.c_str()) != 0) {
+      PLOG(ERROR) << "failed to rename tombstone to " << path;
+      return false;
+    }
+    return true;
+  }
+  rc = linkat(AT_FDCWD, fd_path.c_str(), dirfd.get(), path.c_str(), AT_SYMLINK_FOLLOW);''',
+        "tombstoned: rename_tombstone_fd fallback",
+    )
+
+    # 4c. build/make/core/Makefile: TARGET_NO_RECOVERY + BOARD_SUPER_EMPTY_PARTITIONS
+    mk = SRC / "build/make/core/Makefile"
+    patch_file(
+        mk,
+        "$(if $(filter true,$(TARGET_NO_RECOVERY)),$(TARGET_RECOVERY_FSTAB))",
+        "    ifeq ($(recovery_fstab),)\n      build_ota_package := false\n    endif",
+        "    ifeq ($(recovery_fstab)$(if $(filter true,$(TARGET_NO_RECOVERY)),$(TARGET_RECOVERY_FSTAB)),)\n      build_ota_package := false\n    endif",
+        "build/make/core/Makefile: allow OTA with TARGET_NO_RECOVERY",
+    )
+    patch_file(
+        mk,
+        "$(filter $(PRODUCT_OUT)/install/%,$(ALL_DEFAULT_INSTALLED_MODULES))",
+        "$(BUILT_TARGET_FILES_DIR): $(updater_dep)\n",
+        "$(BUILT_TARGET_FILES_DIR): $(updater_dep)\nifeq ($(TARGET_NO_RECOVERY),true)\n$(BUILT_TARGET_FILES_DIR): $(TARGET_RECOVERY_FSTAB) \\\n    $(filter $(PRODUCT_OUT)/install/%,$(ALL_DEFAULT_INSTALLED_MODULES))\nendif\n",
+        "build/make/core/Makefile: target-files deps for TARGET_NO_RECOVERY",
+    )
+    patch_file(
+        mk,
+        "$(zip_root)/META/recovery.fstab",
+        "\t$(hide) cp $(INSTALLED_MISC_INFO_TARGET) $(zip_root)/META/misc_info.txt\n",
+        """\t$(hide) cp $(INSTALLED_MISC_INFO_TARGET) $(zip_root)/META/misc_info.txt
+ifeq ($(TARGET_NO_RECOVERY),true)
+ifneq ($(TARGET_RECOVERY_FSTAB),)
+\t@# Without a recovery image, keep the fstab for non-A/B OTA packages.
+\t$(hide) cp $(TARGET_RECOVERY_FSTAB) $(zip_root)/META/recovery.fstab
+endif
+\t@# Keep OTA install helpers (backuptool) when recovery image is omitted.
+\t$(hide) $(call package_files-copy-root, \\
+\t    $(PRODUCT_OUT)/install,$(zip_root)/INSTALL)
+endif
+""",
+        "build/make/core/Makefile: copy META/recovery.fstab and INSTALL/",
+    )
+    patch_file(
+        mk,
+        "super_empty_partitions=$(BOARD_SUPER_EMPTY_PARTITIONS)",
+        "  $(if $(filter true,$(TARGET_USERIMAGES_SPARSE_EXT_DISABLED)), \\",
+        "  $(if $(BOARD_SUPER_EMPTY_PARTITIONS), \\\n    echo \"super_empty_partitions=$(BOARD_SUPER_EMPTY_PARTITIONS)\" >> $(1))\n  $(if $(filter true,$(TARGET_USERIMAGES_SPARSE_EXT_DISABLED)), \\",
+        "build/make/core/Makefile: dump super_empty_partitions",
+    )
+
+    # 4d. build/make/tools/releasetools/common.py: META/recovery.fstab + empty writable logical partitions
+    cpy = SRC / "build/make/tools/releasetools/common.py"
+    patch_file(
+        cpy,
+        "META/recovery.fstab",
+        "    return LoadRecoveryFSTab(\n        read_helper, info_dict['fstab_version'], recovery_fstab_path)\n\n  return None\n",
+        """    return LoadRecoveryFSTab(
+        read_helper, info_dict['fstab_version'], recovery_fstab_path)
+
+  # Devices without a recovery image keep it in META for non-A/B OTAs.
+  if DoesInputFileContain(input_file, 'META/recovery.fstab'):
+    return LoadRecoveryFSTab(
+        read_helper, info_dict['fstab_version'], 'META/recovery.fstab')
+
+  return None
+""",
+        "releasetools/common.py: load META/recovery.fstab",
+    )
+    patch_file(
+        cpy,
+        "self._empty_partitions = []",
+        """    if source_info_dict is None:
+      self._remove_all_before_apply = True
+      source_info_dict = {}
+
+    block_diff_dict = collections.OrderedDict(""",
+        """    if source_info_dict is None:
+      self._remove_all_before_apply = True
+      source_info_dict = {}
+
+    self._empty_partitions = []
+    if self._remove_all_before_apply:
+      for entry in shlex.split(info_dict.get(
+              "super_empty_partitions", "").strip()):
+        name, group, size = entry.split(":")
+        self._empty_partitions.append((name, group, int(size)))
+
+    block_diff_dict = collections.OrderedDict(""",
+        "releasetools/common.py: parse super_empty_partitions",
+    )
+    patch_file(
+        cpy,
+        "Zero the start of empty partition",
+        """    else:
+      script.AppendExtra('assert(update_dynamic_partitions('
+                        'package_extract_file("dynamic_partitions_op_list")));')
+
+    if write_verify_script:""",
+        """    else:
+      script.AppendExtra('assert(update_dynamic_partitions('
+                        'package_extract_file("dynamic_partitions_op_list")));')
+
+    for name, _, _ in self._empty_partitions:
+      script.Comment('Zero the start of empty partition %s' % name)
+      zero = ('concat("dd if=/dev/zero of=", map_partition("%s"), '
+              '" bs=1048576 count=1")' % name)
+      script.AppendExtra(
+          '(run_program("/system/bin/sh", "-c", %s) == 0 || '
+          'run_program("/sbin/sh", "-c", %s) == 0 || '
+          'ui_print("Warning: could not zero %s"));' % (zero, zero, name))
+      script.AppendExtra('unmap_partition("%s");' % name)
+
+    if write_verify_script:""",
+        "releasetools/common.py: zero empty logical partitions in OTA script",
+    )
+    patch_file(
+        cpy,
+        "append('add %s %s writable' % (name, group))",
+        """    for p, u in self._partition_updates.items():
+      if u.src_group and u.tgt_group and u.src_group != u.tgt_group:
+        comment('Move partition %s from default to %s' %
+                (p, u.tgt_group))
+        append('move %s %s' % (p, u.tgt_group))
+
+
+def GetBootImageBuildProp""",
+        """    for p, u in self._partition_updates.items():
+      if u.src_group and u.tgt_group and u.src_group != u.tgt_group:
+        comment('Move partition %s from default to %s' %
+                (p, u.tgt_group))
+        append('move %s %s' % (p, u.tgt_group))
+
+    for name, group, size in self._empty_partitions:
+      comment('Add empty partition %s to group %s' % (name, group))
+      append('add %s %s writable' % (name, group))
+      append('resize %s %d' % (name, size))
+
+
+def GetBootImageBuildProp""",
+        "releasetools/common.py: add empty logical partitions as writable",
+    )
+
+    # 4e. build/soong: OnlyPreoptBootImageAndSystemServer + SpeedApps + keep skipped dex compressed
+    patch_file(
+        SRC / "build/soong/dexpreopt/config.go",
+        "OnlyPreoptBootImageAndSystemServer bool",
+        "\tOnlyPreoptArtBootImage bool // only preopt jars in the ART boot image\n",
+        "\tOnlyPreoptArtBootImage bool // only preopt jars in the ART boot image\n\tOnlyPreoptBootImageAndSystemServer bool // only preopt boot images, system_server, and speed apps\n",
+        "build/soong/dexpreopt/config.go",
+    )
+    patch_file(
+        SRC / "build/soong/dexpreopt/dexpreopt.go",
+        "global.OnlyPreoptBootImageAndSystemServer",
+        "\tif global.OnlyPreoptArtBootImage {\n\t\treturn true\n\t}\n\n\treturn false",
+        """\tif global.OnlyPreoptArtBootImage {
+\t\treturn true
+\t}
+
+\tif global.OnlyPreoptBootImageAndSystemServer &&
+\t\t!global.AllSystemServerJars(ctx).ContainsJar(module.Name) &&
+\t\t!android.InList(module.Name, global.SpeedApps) {
+\t\treturn true
+\t}
+
+\treturn false""",
+        "build/soong/dexpreopt/dexpreopt.go",
+    )
+    patch_file(
+        SRC / "build/soong/java/java.go",
+        "global.OnlyPreoptBootImageAndSystemServer",
+        "\t// Store uncompressed dex files that are preopted on /system.\n\tif !dexpreopter.dexpreoptDisabled(ctx, libName) && (ctx.Host() || !dexpreopter.odexOnSystemOther(ctx, libName, dexpreopter.installPath)) {\n\t\treturn true\n\t}",
+        """\t// Store uncompressed dex files that are preopted on /system.
+\tglobal := dexpreopt.GetGlobalConfig(ctx)
+\tif !dexpreopter.dexpreoptDisabled(ctx, libName) && !global.DisablePreopt &&
+\t\t!(global.OnlyPreoptBootImageAndSystemServer &&
+\t\t\t!global.AllSystemServerJars(ctx).ContainsJar(libName) &&
+\t\t\t!android.InList(libName, global.SpeedApps)) &&
+\t\t(ctx.Host() || !dexpreopter.odexOnSystemOther(ctx, libName, dexpreopter.installPath)) {
+\t\treturn true
+\t}""",
+        "build/soong/java/java.go",
+    )
+
+    print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")
+
+
+if __name__ == "__main__":
+    main()

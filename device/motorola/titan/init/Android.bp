@@ -1,0 +1,15 @@
+cc_library_static {
+    name: "libinit_titan",
+    recovery_available: true,
+    srcs: ["init_titan.cpp"],
+    cflags: [
+        "-Wall",
+        "-DANDROID_TARGET=\"msm8226\"",
+    ],
+    include_dirs: [
+        "system/core/init",
+    ],
+    shared_libs: [
+        "libbase",
+    ],
+}
