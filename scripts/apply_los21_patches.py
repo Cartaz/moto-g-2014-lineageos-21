@@ -157,6 +157,84 @@ def main():
         se_fc.write_text("".join(l for l in se_fc.read_text().splitlines(True) if "tee_service_contexts_file" not in l))
         print("  [PATCHED] sepolicy-vendor/file_contexts (drop Android 15+ tee_service_contexts_file)")
 
+    # Align lineage-sdk UserContentObserver to LineageOS-UL frameworks/base IUserSwitchObserver(int)
+    patch_file(
+        SRC / "lineage-sdk/lineage/lib/main/java/org/lineageos/platform/internal/common/UserContentObserver.java",
+        "public void onBeforeUserSwitching(int newUserId) {",
+        "        @Override\n        public void onBeforeUserSwitching(int newUserId, IRemoteCallback reply)\n                throws RemoteException {\n        }",
+        "        @Override\n        public void onBeforeUserSwitching(int newUserId) {\n        }",
+        "lineage-sdk UserContentObserver (IUserSwitchObserver.onBeforeUserSwitching(int))",
+    )
+
+    # Align Trebuchet & Settings to LineageOS-UL frameworks/base (May 2026 vs Dec 2026 API drift)
+    patch_file(
+        SRC / "packages/apps/Trebuchet/quickstep/src/com/android/quickstep/SystemUiProxy.java",
+        "// Not present in LineageOS-UL ISystemUiProxy",
+        """    @Override
+    public void onKeyEvent(int keycode) {
+        if (mSystemUiProxy != null) {
+            try {
+                mSystemUiProxy.onKeyEvent(keycode);
+            } catch (RemoteException e) {
+                Log.w(TAG, "Failed call onKeyEvent", e);
+            }
+        }
+    }""",
+        """    public void onKeyEvent(int keycode) {
+        // Not present in LineageOS-UL ISystemUiProxy
+    }""",
+        "Trebuchet SystemUiProxy (ISystemUiProxy.onKeyEvent)",
+    )
+    patch_file(
+        SRC / "packages/apps/Trebuchet/quickstep/src/com/android/quickstep/QuickstepProcessInitializer.java",
+        "ImageDecoder listener skipped",
+        """        ImageDecoder.setDefaultProcessListener(
+                new LauncherProcessImageListener(maxMemoryBytes, allowedMimeTypes));""",
+        """        // ImageDecoder.setDefaultProcessListener not in LineageOS-UL frameworks/base
+        Log.d(TAG, "ImageDecoder listener skipped (limit=" + maxMemoryBytes + ", mimes=" + allowedMimeTypes.size() + ")");""",
+        "Trebuchet QuickstepProcessInitializer (ImageDecoder)",
+    )
+    patch_file(
+        SRC / "packages/apps/Settings/src/com/android/settings/Utils.java",
+        """    public static boolean isProtectedPackage(
+            @NonNull Context context, @NonNull String packageName) {
+        return false;
+    }""",
+        """    public static boolean isProtectedPackage(
+            @NonNull Context context, @NonNull String packageName) {
+        final List<String> protectedPackageNames = Arrays.asList(context.getResources()
+                .getStringArray(com.android.internal.R.array
+                        .config_biometric_protected_package_names));
+        return protectedPackageNames != null && protectedPackageNames.contains(packageName);
+    }""",
+        """    public static boolean isProtectedPackage(
+            @NonNull Context context, @NonNull String packageName) {
+        return false;
+    }""",
+        "Settings Utils (isProtectedPackage)",
+    )
+    patch_file(
+        SRC / "packages/apps/Settings/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminAdd.java",
+        "mDeviceAdmin.loadDescription(getPackageManager())",
+        "mDeviceAdmin.loadDescriptionSafe(getPackageManager())",
+        "mDeviceAdmin.loadDescription(getPackageManager())",
+        "Settings DeviceAdminAdd (loadDescription)",
+    )
+    patch_file(
+        SRC / "packages/apps/Settings/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItem.java",
+        "mInfo.loadDescription(pm)",
+        "mInfo.loadDescriptionSafe(pm)",
+        "mInfo.loadDescription(pm)",
+        "Settings DeviceAdminListItem (loadDescription)",
+    )
+    patch_file(
+        SRC / "packages/apps/Settings/src/com/android/settings/password/BiometricFragment.java",
+        "                .setReceiveSystemEvents(true);",
+        "                .setReceiveSystemEvents(true)\n                .setClassNameIfItIsConfirmDeviceCredentialActivity();",
+        "                .setReceiveSystemEvents(true);",
+        "Settings BiometricFragment (drop setClassNameIfItIsConfirmDeviceCredentialActivity)",
+    )
+
     print("=== 3. Applying clean upstream Moto-Legacy patches ===")
     clean_patches = [
         ("art", "art/0001-jit-Fall-back-to-ashmem-for-the-private-region-witho.patch"),
