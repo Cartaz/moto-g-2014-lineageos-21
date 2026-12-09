@@ -234,6 +234,13 @@ def main():
         "                .setReceiveSystemEvents(true);",
         "Settings BiometricFragment (drop setClassNameIfItIsConfirmDeviceCredentialActivity)",
     )
+    patch_file(
+        SRC / "packages/modules/IntentResolver/java/src/com/android/intentresolver/IntentForwarderActivity.java",
+        "                    () -> getPackageManager().resolveActivityAsUser(intent, flags, userId));\n        }\n\n        @Override\n        @Nullable\n        public CompletableFuture<ResolveInfo> resolveActivityAsUser(Intent intent, int flags,",
+        "                    () -> getPackageManager().resolveActivityAsUser(intent,\n                            resolvedType, flags, userId));",
+        "                    () -> getPackageManager().resolveActivityAsUser(intent, flags, userId));",
+        "IntentResolver IntentForwarderActivity (resolveActivityAsUser 3-arg)",
+    )
 
     print("=== 3. Applying clean upstream Moto-Legacy patches ===")
     clean_patches = [
@@ -540,6 +547,101 @@ def GetBootImageBuildProp""",
 \t\treturn true
 \t}""",
         "build/soong/java/java.go",
+    )
+
+    # ContactsProvider security fix (2025) uses SQLiteTokenizer.OPTION_CHECK_BRACKETS,
+    # absent from LineageOS-UL frameworks/base: do the bracket check locally.
+    patch_file(
+        SRC / "packages/providers/ContactsProvider/src/com/android/providers/contacts/util/SelectionBuilder.java",
+        "checkBalancedBrackets(",
+        "            SQLiteTokenizer.tokenize(clause, SQLiteTokenizer.OPTION_CHECK_BRACKETS, null);\n            mWhereClauses.add(clause);\n        }\n        return this;\n    }\n",
+        """            SQLiteTokenizer.tokenize(clause, SQLiteTokenizer.OPTION_NONE, t -> {});
+            checkBalancedBrackets(clause);
+            mWhereClauses.add(clause);
+        }
+        return this;
+    }
+
+    private static void checkBalancedBrackets(String sql) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = 0; i < sql.length(); i++) {
+            final char ch = sql.charAt(i);
+            if (quote != 0) {
+                if (ch == quote) quote = 0;
+            } else if (ch == '\\'' || ch == '"' || ch == '`') {
+                quote = ch;
+            } else if (ch == '[') {
+                quote = ']';
+            } else if (ch == '(') {
+                depth++;
+            } else if (ch == ')') {
+                if (--depth < 0) throw new IllegalArgumentException("Unbalanced brackets in '" + sql + "'");
+            }
+        }
+        if (depth != 0 || quote != 0) {
+            throw new IllegalArgumentException("Unbalanced brackets in '" + sql + "'");
+        }
+    }
+""",
+        "ContactsProvider SelectionBuilder bracket check",
+    )
+
+    # packages/services/Mms passes callingUser through IMms, but LineageOS-UL
+    # frameworks/base IMms.aidl has no such parameter: derive it from Binder instead.
+    mms = SRC / "packages/services/Mms/src/com/android/mms/service/MmsService.java"
+    txt = mms.read_text()
+    if "LOS21-UL: callingUser from Binder" not in txt:
+        import re
+        n = 0
+        for name in ("sendMessage", "downloadMessage", "importMultimediaMessage",
+                     "addMultimediaMessageDraft"):
+            pat = re.compile(r"(public \w+ " + name + r"\()([^)]*?)int callingUser,\s*([^)]*\)[^{;]*\{\n)")
+            txt, k = pat.subn(lambda m: m.group(1) + m.group(2) + m.group(3)
+                              + "            // LOS21-UL: callingUser from Binder\n"
+                              + "            final int callingUser = android.os.Binder.getCallingUserHandle().getIdentifier();\n",
+                              txt, count=1)
+            n += k
+        if n != 4:
+            raise RuntimeError(f"MmsService callingUser patch matched {n}/4 methods")
+        mms.write_text(txt)
+        print("  [PATCHED] MmsService IMms callingUser")
+    else:
+        print("  [SKIP]    MmsService IMms callingUser (already applied)")
+
+    # Duplicate sysprops rejected by post_process_props: keep one definition each.
+    # (go_defaults_common.prop owns heapgrowthlimit/kill_heaviest_task, titan owns
+    # vc_call_vol_steps, main.mk/lineage own ro.secure/ro.adb.secure -> WITH_ADB_INSECURE)
+    common = SRC / "device/motorola/msm8226-common"
+    for rel, line in (("msm8226.mk", "    dalvik.vm.heapgrowthlimit=96m \\\n"),
+                      ("msm8226.mk", "    ro.lmk.kill_heaviest_task=false \\\n"),
+                      ("msm8226.mk", "    ro.secure=0 \\\n"),
+                      ("msm8226.mk", "    ro.adb.secure=0 \\\n"),
+                      ("system.prop", "ro.config.vc_call_vol_steps=7\n")):
+        f = common / rel
+        txt = f.read_text()
+        if line in txt:
+            f.write_text(txt.replace(line, "", 1))
+            print(f"  [PATCHED] {rel}: drop duplicate {line.split('=')[0].strip()}")
+        else:
+            print(f"  [SKIP]    {rel}: {line.split('=')[0].strip()} (already dropped)")
+
+    # light@2.0 HIDL (served by android.hardware.light@2.0-service, still used by
+    # LightsService's native fallback) is absent from the A14 framework matrices.
+    patch_file(
+        SRC / "device/motorola/msm8226-common/framework_compatibility_matrix.xml",
+        "<name>android.hardware.light</name>",
+        "</compatibility-matrix>",
+        """    <hal format="hidl" optional="true">
+        <name>android.hardware.light</name>
+        <version>2.0</version>
+        <interface>
+            <name>ILight</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</compatibility-matrix>""",
+        "framework_compatibility_matrix.xml (+ light@2.0)",
     )
 
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")

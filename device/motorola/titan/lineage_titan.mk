@@ -1,3 +1,6 @@
+# Bring-up: no adb authorization prompt (lineage common.mk would force ro.adb.secure=1)
+WITH_ADB_INSECURE := true
+
 $(call inherit-product, device/motorola/titan/full_titan.mk)
 
 # Inherit common LineageOS phone config

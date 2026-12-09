@@ -8,5 +8,4 @@ ro.config.vc_call_vol_steps=8
 ro.config.low_ram=true
 ro.lmk.use_psi=false
 ro.lmk.use_minfree_levels=true
-ro.lmk.kill_heaviest_task=true
 ro.lmk.kill_timeout_ms=100

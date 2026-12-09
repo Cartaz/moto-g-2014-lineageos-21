@@ -36,10 +36,8 @@
 #include <android-base/logging.h>
 #include <android-base/properties.h>
 #include "vendor_init.h"
-#include "property_service.h"
 
 using android::base::GetProperty;
-using android::init::property_set;
 
 void property_override(char const prop[], char const value[])
 {
@@ -74,9 +72,9 @@ void vendor_load_properties()
         property_override_dual("ro.build.fingerprint", "ro.vendor.build.fingerprint",
                                "motorola/titan_retuglb/titan_umts:6.0/MPB24.65-34/31:user/release-keys");
         property_override_dual("ro.build.product", "ro.vendor.build.product", "titan_umts");
-        property_set("ro.mot.build.customerid", "retusa_glb");
-        property_set("ro.telephony.default_network", "0");
-        property_set("persist.radio.multisim.config", "");
+        property_override("ro.mot.build.customerid", "retusa_glb");
+        property_override("ro.telephony.default_network", "0");
+        property_override("persist.radio.multisim.config", "");
     } else if (radio == "0x5") {
         /* XT1068 */
         property_override_dual("ro.product.device", "ro.vendor.product.device", "titan_umtsds");
@@ -85,12 +83,12 @@ void vendor_load_properties()
         property_override_dual("ro.build.fingerprint", "ro.vendor.build.fingerprint",
                                "motorola/titan_retaildsds/titan_umtsds:6.0/MPB24.65-34/31:user/release-keys");
         property_override_dual("ro.build.product", "ro.vendor.build.product", "titan_umtsds");
-        property_set("ro.mot.build.customerid", "retaildsdsall");
-        property_set("ro.telephony.default_network", "0,1");
-        property_set("ro.telephony.ril.config", "simactivation,sim2gsmonly");
-        property_set("persist.radio.multisim.config", "dsds");
-        property_set("persist.radio.dont_use_dsd", "true");
-        property_set("persist.radio.plmn_name_cmp", "1");
+        property_override("ro.mot.build.customerid", "retaildsdsall");
+        property_override("ro.telephony.default_network", "0,1");
+        property_override("ro.telephony.ril.config", "simactivation,sim2gsmonly");
+        property_override("persist.radio.multisim.config", "dsds");
+        property_override("persist.radio.dont_use_dsd", "true");
+        property_override("persist.radio.plmn_name_cmp", "1");
     } else if (radio == "0x6") {
         /* XT1064 */
         property_override_dual("ro.product.device", "ro.vendor.product.device", "titan_umts");
@@ -99,9 +97,9 @@ void vendor_load_properties()
         property_override_dual("ro.build.fingerprint", "ro.vendor.build.fingerprint",
                                "motorola/titan_retuaws/titan_umts:6.0/MPB24.65-34/31:user/release-keys");
         property_override_dual("ro.build.product", "ro.vendor.build.product", "titan_umts");
-        property_set("ro.mot.build.customerid", "retusa_aws");
-        property_set("ro.telephony.default_network", "0");
-        property_set("persist.radio.multisim.config", "");
+        property_override("ro.mot.build.customerid", "retusa_aws");
+        property_override("ro.telephony.default_network", "0");
+        property_override("persist.radio.multisim.config", "");
     } else if (radio == "0x7") {
         /* XT1069 */
         property_override_dual("ro.product.device", "ro.vendor.product.device", "titan_udstv");
@@ -110,17 +108,17 @@ void vendor_load_properties()
         property_override_dual("ro.build.fingerprint", "ro.vendor.build.fingerprint",
                                "motorola/titan_retbr_dstv/titan_udstv:6.0/MPB24.65-34/31:user/release-keys");
         property_override_dual("ro.build.product", "ro.vendor.build.product", "titan_udstv");
-        property_set("ro.mot.build.customerid", "retbr");
-        property_set("ro.telephony.default_network", "0,1");
-        property_set("ro.telephony.ril.config", "simactivation,sim2gsmonly");
-        property_set("persist.radio.multisim.config", "dsds");
-        property_set("persist.radio.dont_use_dsd", "true");
-        property_set("persist.radio.plmn_name_cmp", "1");
+        property_override("ro.mot.build.customerid", "retbr");
+        property_override("ro.telephony.default_network", "0,1");
+        property_override("ro.telephony.ril.config", "simactivation,sim2gsmonly");
+        property_override("persist.radio.multisim.config", "dsds");
+        property_override("persist.radio.dont_use_dsd", "true");
+        property_override("persist.radio.plmn_name_cmp", "1");
     }
 
     std::string device = GetProperty("ro.product.device", "");
     LOG(INFO) << "Found radio id: '" << radio << "', setting build properties for '" << device << "'";
 
     // Init a dummy BT MAC address, will be overwritten later by btnvtool
-    property_set("ro.boot.btmacaddr", "00:00:00:00:00:00");
+    property_override("ro.boot.btmacaddr", "00:00:00:00:00:00");
 }
