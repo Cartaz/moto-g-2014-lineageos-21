@@ -749,6 +749,54 @@ fn with_caller_context<T>(
         "init.qcom.rc (wpa_supplicant AIDL interface)",
     )
 
+    # prima is built in, so its static ieee80211_channel arrays survive a
+    # driver unload/reload (every Wi-Fi off/on on A14). The previous session's
+    # regulatory flags (e.g. DISABLED on ch 10-13 while world-roaming) end up
+    # in orig_flags at the next wiphy_register and can never be cleared, so
+    # those channels stay unusable until reboot. Reset them on every init.
+    patch_file(
+        SRC / "kernel/motorola/msm8226/drivers/staging/prima/CORE/HDD/src/wlan_hdd_cfg80211.c",
+        "LOS21-UL: reset static channel state",
+        "   wiphy->bands[IEEE80211_BAND_2GHZ] = &wlan_hdd_band_2_4_GHZ;\n",
+        "   /* LOS21-UL: reset static channel state left by a previous load */\n"
+        "   {\n"
+        "       struct { struct ieee80211_channel *ch; int n; } tbl[] = {\n"
+        "           { hdd_channels_2_4_GHZ, ARRAY_SIZE(hdd_channels_2_4_GHZ) },\n"
+        "           { hdd_social_channels_2_4_GHZ, ARRAY_SIZE(hdd_social_channels_2_4_GHZ) },\n"
+        "           { hdd_channels_5_GHZ, ARRAY_SIZE(hdd_channels_5_GHZ) },\n"
+        "       };\n"
+        "       int t, c;\n"
+        "       for (t = 0; t < ARRAY_SIZE(tbl); t++)\n"
+        "           for (c = 0; c < tbl[t].n; c++) {\n"
+        "               tbl[t].ch[c].flags = 0;\n"
+        "               tbl[t].ch[c].max_antenna_gain = 0;\n"
+        "               tbl[t].ch[c].max_power = 30;\n"
+        "               tbl[t].ch[c].beacon_found = false;\n"
+        "           }\n"
+        "   }\n"
+        "   wiphy->bands[IEEE80211_BAND_2GHZ] = &wlan_hdd_band_2_4_GHZ;\n",
+        "prima: reset static channel flags on driver load",
+    )
+
+    # prima (kernel 3.4) only enables PMF when connect carries
+    # NL80211_MFP_REQUIRED; with an MFPC RSNE but no REQUIRED it rejects
+    # PMF-capable APs ("we don't need PMF connection eventhough both parties
+    # are capable"). wpa_supplicant upgrades optional PMF to required for such
+    # APs, except when the driver does BSS selection, which prima advertises.
+    # Old drivers can't signal "optional" (no MFP_OPTIONAL), so upgrade there.
+    patch_file(
+        SRC / "external/wpa_supplicant_8/wpa_supplicant/wpa_supplicant.c",
+        "LOS21-UL: legacy drivers need MFP required",
+        "\t\tif (!wpas_driver_bss_selection(wpa_s) && rsn &&\n"
+        "\t\t    wpa_parse_wpa_ie(rsn, 2 + rsn[1], &ie) == 0 &&\n",
+        "\t\t/* LOS21-UL: legacy drivers need MFP required */\n"
+        "\t\tif ((!wpas_driver_bss_selection(wpa_s) ||\n"
+        "\t\t     !(wpa_s->drv_flags & WPA_DRIVER_FLAGS_MFP_OPTIONAL)) &&\n"
+        "\t\t    rsn &&\n"
+        "\t\t    wpa_parse_wpa_ie(rsn, 2 + rsn[1], &ie) == 0 &&\n",
+        "wpa_supplicant: require MFP on legacy BSS-selection drivers",
+    )
+
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")
 
 
