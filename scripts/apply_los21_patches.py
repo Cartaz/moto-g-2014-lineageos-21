@@ -644,6 +644,41 @@ def GetBootImageBuildProp""",
         "framework_compatibility_matrix.xml (+ light@2.0)",
     )
 
+    # Moto-Legacy build/make 0013 emits "add <part> <group> writable" for empty
+    # logical partitions (metadata); teach the updater's op parser that 3rd arg.
+    patch_file(
+        SRC / "bootable/recovery/updater/updater_runtime_dynamic_partitions.cpp",
+        "LOS21-UL: optional writable",
+        """bool PerformOpAdd(const OpParameters& params) {
+  if (!params.ExpectArgSize(2)) return false;
+  const auto& partition_name_suffix = AddSlotSuffix(params.arg(0));
+  const auto& group_name_suffix = AddSlotSuffix(params.arg(1));
+
+  if (params.builder->AddPartition(partition_name_suffix, group_name_suffix,
+                                   LP_PARTITION_ATTR_READONLY) == nullptr) {""",
+        """bool PerformOpAdd(const OpParameters& params) {
+  // LOS21-UL: optional writable 3rd argument (empty partitions such as metadata).
+  const bool writable = params.tokens.size() == 4 && params.arg(2) == "writable";
+  if (!writable && !params.ExpectArgSize(2)) return false;
+  const auto& partition_name_suffix = AddSlotSuffix(params.arg(0));
+  const auto& group_name_suffix = AddSlotSuffix(params.arg(1));
+
+  if (params.builder->AddPartition(partition_name_suffix, group_name_suffix,
+                                   writable ? LP_PARTITION_ATTR_NONE
+                                            : LP_PARTITION_ATTR_READONLY) == nullptr) {""",
+        "updater: add op accepts 'writable'",
+    )
+
+    # Camera HAL is disabled (TARGET_HAS_CAMERA unset), but mm-qcamera-daemon still
+    # starts and crash-loops (libmot_sensorlistener needs the missing shim).
+    patch_file(
+        SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc",
+        "    # LOS21-UL: camera disabled",
+        "service qcamerasvr /vendor/bin/mm-qcamera-daemon\n    class late_start\n",
+        "service qcamerasvr /vendor/bin/mm-qcamera-daemon\n    class late_start\n    # LOS21-UL: camera disabled\n    disabled\n",
+        "init.qcom.rc (qcamerasvr disabled)",
+    )
+
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")
 
 

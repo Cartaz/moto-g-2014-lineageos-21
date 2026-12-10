@@ -1,0 +1,9 @@
+# Bring-up diagnostics (non-user builds only)
+service titan_bringup_dump /vendor/bin/titan_bringup_dump.sh
+    user root
+    group root shell log
+    disabled
+    oneshot
+
+on post-fs-data && property:ro.debuggable=1
+    start titan_bringup_dump

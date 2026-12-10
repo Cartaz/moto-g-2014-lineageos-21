@@ -9,3 +9,7 @@ ro.config.low_ram=true
 ro.lmk.use_psi=false
 ro.lmk.use_minfree_levels=true
 ro.lmk.kill_timeout_ms=100
+
+# Graphics: Skia RenderEngine aborts on Adreno 305 external textures
+# ("Unable to generate SkImage"), use the GLES RenderEngine in surfaceflinger
+debug.renderengine.backend=threaded
