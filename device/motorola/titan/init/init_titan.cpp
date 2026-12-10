@@ -42,8 +42,21 @@ using android::base::GetProperty;
 void property_override(char const prop[], char const value[])
 {
     prop_info *pi = (prop_info*) __system_property_find(prop);
-    if (pi)
+    if (pi) {
+        // __system_property_update() can't rewrite a long (>= PROP_VALUE_MAX)
+        // read-only value in place: it leaves a dangling long-value offset and
+        // every reader then crashes (e.g. ro.vendor.build.fingerprint). Keep those.
+        bool is_long = false;
+        __system_property_read_callback(pi,
+            [](void* cookie, const char*, const char* v, unsigned) {
+                *static_cast<bool*>(cookie) = strlen(v) >= PROP_VALUE_MAX;
+            }, &is_long);
+        if (is_long) {
+            LOG(WARNING) << "Not overriding long property " << prop;
+            return;
+        }
         __system_property_update(pi, value, strlen(value));
+    }
     else
         __system_property_add(prop, strlen(prop), value, strlen(value));
 }

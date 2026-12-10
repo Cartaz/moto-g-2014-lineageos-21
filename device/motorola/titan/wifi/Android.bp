@@ -1,0 +1,9 @@
+// The Motorola prima driver (WLAN_NV_OTA_UPGRADE) refuses to load without
+// the per-device factory NV, which lives on /persist. The legacy FAKE-module
+// symlink in msm8226-common no longer gets installed on Android 14.
+install_symlink {
+    name: "WCNSS_qcom_wlan_factory_nv.bin_vendor",
+    vendor: true,
+    installed_location: "firmware/wlan/prima/WCNSS_qcom_wlan_factory_nv.bin",
+    symlink_target: "/persist/WCNSS_qcom_wlan_factory_nv.bin",
+}

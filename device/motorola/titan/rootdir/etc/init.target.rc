@@ -26,6 +26,12 @@
 # ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 
+on post-fs
+    # dex2oat's default -Xmx512m region space can't be reserved in this 32-bit
+    # address space ("No region space mem map" aborts odrefresh/dexopt). Set at
+    # runtime: a build-time value would duplicate default_art_config's.
+    setprop dalvik.vm.dex2oat-Xmx 256m
+
 on post-fs-data
     # Create directory for titan sensors
     mkdir /data/misc/sensor 0775 input input

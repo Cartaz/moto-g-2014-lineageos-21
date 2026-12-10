@@ -679,6 +679,76 @@ def GetBootImageBuildProp""",
         "init.qcom.rc (qcamerasvr disabled)",
     )
 
+    # msm8226-common's rc files (written for Android 16, whose adbd only has the
+    # AIO FunctionFS path) force A14 adbd onto the legacy blocking path, whose USB
+    # read/write threads hang on this kernel (device stays "offline"). The kernel
+    # carries the f_fs AIO backport, so keep A14's default nonblocking path.
+    for rc in ("init.debug.adb.rc", "init.qcom.usb.rc"):
+        f = SRC / "device/motorola/msm8226-common/rootdir/etc" / rc
+        txt = f.read_text()
+        new = "".join(l for l in txt.splitlines(keepends=True)
+                      if not any(k in l for k in ("setprop sys.usb.ffs.aio_compat 1",
+                                                  "setprop persist.adb.nonblocking_ffs 0",
+                                                  "setprop ro.adb.nonblocking_ffs 0",
+                                                  "# This kernel lacks async I/O on FunctionFS",
+                                                  "# (init.qcom.usb.rc only does it on init")))
+        if new != txt:
+            f.write_text(new)
+            print(f"  [PATCHED] {rc}: keep adbd on the AIO FunctionFS path")
+        else:
+            print(f"  [SKIP]    {rc}: adbd AIO path (already applied)")
+
+    # keystore2: Linux 3.4 binder has no TXN_SECURITY_CTX, so calling_sid is
+    # always None and every permission check fails (system_server dies in
+    # LockSettingsService). Fall back to getpidcon(calling pid), as in Moto-Legacy's
+    # system/security 0001 (adapted to the A14 code).
+    ks = SRC / "system/security/keystore2/src/utils.rs"
+    txt = ks.read_text()
+    if "fn with_caller_context" not in txt:
+        old_sid = """calling_sid
+                .ok_or_else(Error::sys)
+                .context(ks_err!("Cannot check permission without calling_sid."))?"""
+        if txt.count(old_sid) != 3 or txt.count("ThreadState::with_calling_sid(|calling_sid| {") != 3:
+            raise RuntimeError("keystore2 utils.rs: unexpected layout")
+        txt = txt.replace(old_sid, "calling_sid")
+        txt = txt.replace("ThreadState::with_calling_sid(|calling_sid| {", "with_caller_context(|calling_sid| {")
+        helper = """pub const UNDEFINED_NOT_AFTER: i64 = 253402300799000i64;
+
+/// Calls `f` with the SELinux context of the binder caller. Kernels without
+/// binder security contexts (Linux < 4.20, no TXN_SECURITY_CTX) never send it:
+/// look it up by the calling pid there, like servicemanager does.
+fn with_caller_context<T>(
+    f: impl FnOnce(&std::ffi::CStr) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    ThreadState::with_calling_sid(|calling_sid| match calling_sid {
+        Some(sid) => f(sid),
+        None => {
+            let context = keystore2_selinux::getpidcon(ThreadState::get_calling_pid())
+                .context(ks_err!("Cannot check permission without calling_sid."))?;
+            f(&context)
+        }
+    })
+}
+"""
+        txt = txt.replace("pub const UNDEFINED_NOT_AFTER: i64 = 253402300799000i64;\n", helper, 1)
+        ks.write_text(txt)
+        print("  [PATCHED] keystore2 utils.rs: getpidcon fallback without calling_sid")
+    else:
+        print("  [SKIP]    keystore2 getpidcon fallback (already applied)")
+
+    # A14's wpa_supplicant only serves the AIDL ISupplicant; the HIDL interface
+    # lines leave servicemanager unable to start it (Wi-Fi never comes up).
+    patch_file(
+        SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc",
+        "    # LOS21-UL: AIDL supplicant",
+        "    interface android.hardware.wifi.supplicant@1.0::ISupplicant default\n"
+        "    interface android.hardware.wifi.supplicant@1.1::ISupplicant default\n"
+        "    interface android.hardware.wifi.supplicant@1.2::ISupplicant default\n",
+        "    # LOS21-UL: AIDL supplicant\n"
+        "    interface aidl android.hardware.wifi.supplicant.ISupplicant/default\n",
+        "init.qcom.rc (wpa_supplicant AIDL interface)",
+    )
+
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")
 
 

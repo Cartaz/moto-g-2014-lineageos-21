@@ -1,9 +1,14 @@
 # Bring-up diagnostics (non-user builds only)
 service titan_bringup_dump /vendor/bin/titan_bringup_dump.sh
     user root
-    group root shell log
+    group root shell log system
     disabled
     oneshot
+    seclabel u:r:su:s0
 
-on post-fs-data && property:ro.debuggable=1
+on early-init && property:ro.debuggable=1
     start titan_bringup_dump
+
+# adb works once the system is up: stop the periodic dumps then (CPU/RAM)
+on property:sys.boot_completed=1
+    stop titan_bringup_dump

@@ -23,7 +23,7 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/audio_platform_info.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_platform_info.xml \
     $(LOCAL_PATH)/configs/mixer_paths.xml:$(TARGET_COPY_OUT_VENDOR)/etc/mixer_paths.xml
 
-# Ramdisk
+# Target init script (imported by init.qcom.rc)
 PRODUCT_PACKAGES += \
     init.target.rc
 
@@ -61,3 +61,14 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.titan.bringup.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.titan.bringup.rc
 PRODUCT_SYSTEM_PROPERTIES += persist.adb.trace_mask=all
 endif
+
+# dex2oat-Xmx is lowered in init.target.rc (see there).
+
+# Wi-Fi: factory NV symlink required by the prima driver
+PRODUCT_PACKAGES += \
+    WCNSS_qcom_wlan_factory_nv.bin_vendor
+
+# Bluetooth: pronto answers the vendor LE_ADV_FILTER (APCF) command with a
+# bogus opcode, which aborts the Gd HCI layer. Skip vendor capabilities.
+PRODUCT_VENDOR_PROPERTIES += \
+    bluetooth.core.le.vendor_capabilities.enabled=false
