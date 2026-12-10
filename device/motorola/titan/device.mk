@@ -72,3 +72,8 @@ PRODUCT_PACKAGES += \
 # bogus opcode, which aborts the Gd HCI layer. Skip vendor capabilities.
 PRODUCT_VENDOR_PROPERTIES += \
     bluetooth.core.le.vendor_capabilities.enabled=false
+
+# RIL: stub for libmdmcutback (qcril dependency) and qcril shim
+PRODUCT_PACKAGES += \
+    libqsap_sdk \
+    libshims_ril

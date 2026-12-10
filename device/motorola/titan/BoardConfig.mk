@@ -77,3 +77,6 @@ TARGET_SYSTEM_PROP += $(DEVICE_PATH)/system.prop
 
 # Proprietary vendor config
 -include vendor/motorola/titan/BoardConfigVendor.mk
+
+# Shims
+TARGET_LD_SHIM_LIBS += /vendor/lib/libril-qc-qmi-1.so|libshims_ril.so

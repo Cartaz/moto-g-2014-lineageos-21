@@ -1,0 +1,6 @@
+cc_library_shared {
+    name: "libqsap_sdk",
+    vendor: true,
+    srcs: ["qsap_stub.c"],
+    compile_multilib: "32",
+}

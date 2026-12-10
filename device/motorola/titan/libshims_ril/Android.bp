@@ -1,0 +1,6 @@
+cc_library_shared {
+    name: "libshims_ril",
+    vendor: true,
+    srcs: ["audiosystem.cpp"],
+    compile_multilib: "32",
+}
