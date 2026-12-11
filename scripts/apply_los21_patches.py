@@ -797,6 +797,75 @@ fn with_caller_context<T>(
         "wpa_supplicant: require MFP on legacy BSS-selection drivers",
     )
 
+    # Boot stalls ~5.5 min: keymaster@4.1 (and then vold/init) block in
+    # getrandom() until the nonblocking pool is initialized, which on this 3.4
+    # kernel takes minutes of interrupt entropy. The 3.4 hwrng core never feeds
+    # the pool, so credit an initial read of the MSM PRNG at probe time (what
+    # newer kernels do via add_hwgenerator_randomness).
+    K = SRC / "kernel/motorola/msm8226"
+    patch_file(
+        K / "drivers/char/random.c",
+        "LOS21-UL: hwrng seeding",
+        "EXPORT_SYMBOL(add_device_randomness);\n",
+        "EXPORT_SYMBOL(add_device_randomness);\n"
+        "\n"
+        "/* LOS21-UL: hwrng seeding - mix and credit hardware RNG output */\n"
+        "void add_hwgenerator_randomness(const char *buffer, size_t count,\n"
+        "\t\t\t\tsize_t entropy)\n"
+        "{\n"
+        "\tmix_pool_bytes(&input_pool, buffer, count, NULL);\n"
+        "\tcredit_entropy_bits(&input_pool, entropy);\n"
+        "\tmix_pool_bytes(&nonblocking_pool, buffer, count, NULL);\n"
+        "\tcredit_entropy_bits(&nonblocking_pool, entropy);\n"
+        "}\n"
+        "EXPORT_SYMBOL_GPL(add_hwgenerator_randomness);\n",
+        "random: add add_hwgenerator_randomness",
+    )
+    patch_file(
+        K / "include/linux/random.h",
+        "add_hwgenerator_randomness",
+        "extern void add_device_randomness(const void *, unsigned int);\n",
+        "extern void add_device_randomness(const void *, unsigned int);\n"
+        "extern void add_hwgenerator_randomness(const char *buffer, size_t count,\n"
+        "\t\t\t\t       size_t entropy);\n",
+        "random.h: declare add_hwgenerator_randomness",
+    )
+    patch_file(
+        K / "drivers/char/hw_random/msm_rng.c",
+        "LOS21-UL: seed entropy pool",
+        "\terror = hwrng_register(&msm_rng);\n"
+        "\tif (error) {\n"
+        "\t\tdev_err(&pdev->dev, \"failed to register hwrng\\n\");\n"
+        "\t\terror = -EPERM;\n"
+        "\t\tgoto rollback_clk;\n"
+        "\t}\n",
+        "\terror = hwrng_register(&msm_rng);\n"
+        "\tif (error) {\n"
+        "\t\tdev_err(&pdev->dev, \"failed to register hwrng\\n\");\n"
+        "\t\terror = -EPERM;\n"
+        "\t\tgoto rollback_clk;\n"
+        "\t}\n"
+        "\t/* LOS21-UL: seed entropy pool so getrandom() doesn't block boot */\n"
+        "\t{\n"
+        "\t\tu32 seed[16];\n"
+        "\t\tint i, got = 0;\n"
+        "\t\tfor (i = 0; i < 8 && got < sizeof(seed); i++)\n"
+        "\t\t\tgot += msm_rng_read(&msm_rng, (u8 *)seed + got,\n"
+        "\t\t\t\t\t     sizeof(seed) - got, false);\n"
+        "\t\tif (got > 0)\n"
+        "\t\t\tadd_hwgenerator_randomness((const char *)seed, got, got * 4);\n"
+        "\t\tmemset(seed, 0, sizeof(seed));\n"
+        "\t}\n",
+        "msm_rng: seed entropy pool at probe",
+    )
+    patch_file(
+        K / "drivers/char/hw_random/msm_rng.c",
+        "#include <linux/random.h>",
+        "#include <linux/hw_random.h>\n",
+        "#include <linux/hw_random.h>\n#include <linux/random.h>\n",
+        "msm_rng: include random.h",
+    )
+
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")
 
 
