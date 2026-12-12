@@ -146,6 +146,41 @@ Una volta che LineageOS 21 fa boot stabile con Wi-Fi, display, audio e ChargeGua
    - *(Opzionale, se termicamente sicuro)* test dell'overclock nativo CPU da DTB (`1.19 → 1.30/1.40 GHz` su CPR corner 3) compilato direttamente nel kernel DTS e validato sotto stress termico.
 3. **Ripristino dati utente:** reinstallazione app necessarie (WhatsApp, ChargeGuard, ecc.) e verifica 24h di stabilità/deep-sleep/batteria.
 
+### Stato del loop di ottimizzazione (dicembre 2026)
+
+Harness: `.perf-bench/los21/run_bench.py` (17 interazioni a frame + 13 avvii app, budget 60 Hz). Storico in `.perf-bench/los21/history.json`.
+
+| Iterazione | Modifica | Esito |
+| :--- | :--- | :--- |
+| 01 | Seme del pool di entropia da `msm_rng` al probe (kernel) | **KEEP**: boot −85% (keymaster/vold non restano più bloccati in `getrandom()`) |
+| 02 | 4 core sempre attivi (niente mpdecision) + governor `interactive` reattivo | **KEEP**: scroll Impostazioni p50 21→11 ms, avvii a freddo −3..−11% |
+| 03 | Buffer age HWUI | REVERT |
+| 04 | Watermark VM (`extra_free_kbytes`, swappiness) | REVERT: allocstall quasi raddoppiati, +34 MB di picco RAM |
+| 05 | Job `bg-dexopt` (speed-profile) eseguito come di notte | **KEEP**: avvii a freddo −12..−52%, −30 MB di RAM idle |
+| 06 | zram con 4 stream di compressione | REVERT: regressioni diffuse, +78 MB di RAM idle |
+| 07 | HWC2On1Adapter: inoltro della surface damage + composizione MDP basata su cache prima di quella basata sul carico | superata dalla 08 (digitazione p50 24→53 ms) |
+| 08 | Come la 07, ma in cache solo i layer statici da ≥20 frame | **KEEP**: pannello volume p50 46→14 ms, avvio a freddo Impostazioni −25%, Browser −40%, digitazione p99 101→69 ms |
+
+Integrate nella build da `scripts/apply_los21_patches.py`:
+- patch HWC in `hardware/qcom-caf/msm8974/display/libhwcomposer` e `hardware/interfaces/graphics/composer/2.1/utils/hwc2on1adapter`;
+- tuning CPU nel blocco `sys.boot_completed` di `init.qcom.rc` (al posto di `start mpdecision`).
+
+La strategia di dexopt resta quella standard (verify al primo boot, `bg-dexopt` speed-profile in idle e in carica).
+
+Le scene con molta animazione (tendina notifiche, Quick Settings, ~42–46 ms/frame) sono limitate dal lavoro GPU/driver di SystemUI (HWUI su Adreno 305). Non dipendono dalla composizione: nessuna modifica HWC/SurfaceFlinger le ha cambiate.
+
+---
+
+## Roadmap — Lavori del prossimo mese (gennaio 2027)
+
+Rimandati per il budget dati limitato di dicembre 2026 (sorgenti kernel e toolchain da scaricare).
+
+1. **Studio di fattibilità kernel mainline 6.x** (base: port postmarketOS di `titan` / `msm8226`).
+   - Grafica: niente blob Adreno su mainline, serve Mesa/freedreno (driver `msm` DRM) al posto di `libGLES*_adreno`; verificare composer (drm_hwcomposer) e gralloc (minigbm/gbm_gralloc).
+   - Inventario dei sottosistemi: display, touch, Wi-Fi WCN3620 (`wcn36xx`), BT, audio, modem/RIL (QMI), fotocamera, sensori, ricarica/fuel gauge, suspend.
+   - Decisione GO/NO-GO motivata prima di qualsiasi flash, con il kernel 3.4 come fallback.
+2. **Alternativa a basso rischio sul 3.4:** backport di PSI (per `lmkd`), `MemAvailable`, zram/zsmalloc più recenti.
+
 ---
 
 ## Procedura di Rollback Garantito (Ritorno a LineageOS 17.1 in < 5 minuti)

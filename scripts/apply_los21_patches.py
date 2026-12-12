@@ -17,8 +17,13 @@ def run(cmd, cwd=None, check=True):
     return subprocess.run(cmd, cwd=cwd, check=check, text=True, capture_output=True)
 
 
-def apply_git_patch(repo_rel: str, patch_path: Path):
+def apply_git_patch(repo_rel: str, patch_path: Path, applied_if=None):
     repo_dir = SRC / repo_rel
+    # A later patch of the series may rewrite this one's hunks, so the reverse
+    # check alone can't detect it: (file, text) present means already applied.
+    if applied_if and applied_if[1] in (repo_dir / applied_if[0]).read_text():
+        print(f"  [SKIP]    {repo_rel}: {patch_path.name} (already applied)")
+        return
     # Check if already applied (reverse check succeeds)
     rev = run(["git", "apply", "--reverse", "--check", str(patch_path)], cwd=repo_dir, check=False)
     if rev.returncode == 0:
@@ -251,12 +256,13 @@ def main():
         ("build/make", "build/make/0003-core-Pass-the-cache-size-to-non-A-B-OTAs-without-a-c.patch"),
         ("build/make", "build/make/0007-dex_preopt_config-Pass-WITH_DEXPREOPT_BOOT_IMG_AND_S.patch"),
         ("build/make", "build/make/0008-dex_preopt_odex_install-Skip-the-uses-libraries-chec.patch"),
-        ("build/make", "build/make/0009-dex_preopt_odex_install-Honor-WITH_DEXPREOPT_BOOT_IM.patch"),
+        ("build/make", "build/make/0009-dex_preopt_odex_install-Honor-WITH_DEXPREOPT_BOOT_IM.patch",
+         ("core/dex_preopt_odex_install.mk", "ifeq (true,$(WITH_DEXPREOPT_BOOT_IMG_AND_SYSTEM_SERVER_ONLY))")),
         ("build/make", "build/make/0010-dex_preopt_odex_install-Preopt-the-speed-apps-with-t.patch"),
         ("build/make", "build/make/0012-check_partition_sizes-Allow-non-A-B-retrofit-dynamic.patch"),
     ]
-    for repo_rel, p_rel in clean_patches:
-        apply_git_patch(repo_rel, MOTO_PATCHES / p_rel)
+    for repo_rel, p_rel, *applied_if in clean_patches:
+        apply_git_patch(repo_rel, MOTO_PATCHES / p_rel, *applied_if)
 
     print("=== 4. Applying Android 14 adapted Linux 3.4 & retrofit-super patches ===")
 
@@ -864,6 +870,121 @@ fn with_caller_context<T>(
         "#include <linux/hw_random.h>\n",
         "#include <linux/hw_random.h>\n#include <linux/random.h>\n",
         "msm_rng: include random.h",
+    )
+
+    print("=== HWC: cache-based MDP comp first ===")
+    # HWC2On1Adapter marks geometry changed on nearly every frame, which made
+    # the HWC always pick load-based comp: the static bottom layers (wallpaper,
+    # launcher) got the MDP pipes and the animating top layer (shade, QS) was
+    # composed by the GPU. Cache-based comp puts updating layers on MDP and
+    # keeps the unchanged ones in the (reused) framebuffer target.
+    patch_file(
+        SRC / "hardware/qcom-caf/msm8974/display/libhwcomposer/hwc_mdpcomp.cpp",
+        "LOS21-UL: cache-based comp first",
+        "    if(isSkipPresent(ctx, mDpy) or list->flags & HWC_GEOMETRY_CHANGED) {\n",
+        "    /* LOS21-UL: cache-based comp first, the HWC2 adapter flags geometry\n"
+        "     * changes on almost every frame */\n"
+        "    if(isSkipPresent(ctx, mDpy)) {\n",
+        "hwc_mdpcomp: try cache-based comp first",
+    )
+    # The adapter stored the HWC2 surface damage but never copied it into the
+    # HWC1 layer, so numRects stayed 0 ("whole layer updated") for every layer
+    # and the QCOM HWC could never keep unchanged layers in a cached FB.
+    patch_file(
+        SRC / "hardware/interfaces/graphics/composer/2.1/utils/hwc2on1adapter/HWC2On1Adapter.cpp",
+        "LOS21-UL: forward surface damage to HWC1",
+        "    for (size_t i = 0; i < mVisibleRegion.size(); i++) {\n"
+        "        rects[i] = mVisibleRegion[i];\n"
+        "    }\n"
+        "}\n",
+        "    for (size_t i = 0; i < mVisibleRegion.size(); i++) {\n"
+        "        rects[i] = mVisibleRegion[i];\n"
+        "    }\n"
+        "\n"
+        "    /* LOS21-UL: forward surface damage to HWC1 (rects are already counted in\n"
+        "     * allocateRequestedContents), otherwise every layer looks updated */\n"
+        "    auto& hwc1SurfaceDamage = hwc1Layer.surfaceDamage;\n"
+        "    hwc1SurfaceDamage.numRects = mSurfaceDamage.size();\n"
+        "    hwc_rect_t* damageRects = mDisplay.GetRects(hwc1SurfaceDamage.numRects);\n"
+        "    hwc1SurfaceDamage.rects = damageRects;\n"
+        "    for (size_t i = 0; damageRects && i < mSurfaceDamage.size(); i++) {\n"
+        "        damageRects[i] = mSurfaceDamage[i];\n"
+        "    }\n"
+        "}\n",
+        "hwc2on1adapter: forward surface damage",
+    )
+    # Cache-first alone made layers that update every other frame (IME) flip
+    # in and out of the FB, forcing a GPU redraw per frame: only cache layers
+    # that stayed unchanged for a while.
+    patch_file(
+        SRC / 'hardware/qcom-caf/msm8974/display/libhwcomposer/hwc_mdpcomp.h',
+        'LOS21-UL: static layer tracking',
+        '    bool mModeOn; // if prepare happened\n',
+        '    /* LOS21-UL: static layer tracking. A layer is cached in the FB only after\n     * it stayed unchanged for kStaticFrames frames, so layers that update\n     * every other frame (IME) keep their MDP pipe instead of forcing a GPU\n     * redraw of the FB target on every frame. */\n    static const int kStaticFrames = 20;\n    void updateStaticCounts(hwc_context_t *ctx, hwc_display_contents_1_t* list);\n    buffer_handle_t mLastHnd[MAX_NUM_APP_LAYERS];\n    int mStaticCnt[MAX_NUM_APP_LAYERS];\n    bool mModeOn; // if prepare happened\n',
+        'hwc_mdpcomp.h: static layer tracking',
+    )
+    patch_file(
+        SRC / 'hardware/qcom-caf/msm8974/display/libhwcomposer/hwc_mdpcomp.cpp',
+        'LOS21-UL: init static counts',
+        'MDPComp::MDPComp(int dpy) : mDpy(dpy), mModeOn(false), mPrevModeOn(false) {\n};\n',
+        'MDPComp::MDPComp(int dpy) : mDpy(dpy), mModeOn(false), mPrevModeOn(false) {\n    /* LOS21-UL: init static counts */\n    memset(mLastHnd, 0, sizeof(mLastHnd));\n    memset(mStaticCnt, 0, sizeof(mStaticCnt));\n};\n\nvoid MDPComp::updateStaticCounts(hwc_context_t *ctx,\n        hwc_display_contents_1_t* list) {\n    const int numAppLayers = ctx->listStats[mDpy].numAppLayers;\n    for(int i = 0; i < MAX_NUM_APP_LAYERS; i++) {\n        if(i >= numAppLayers) {\n            mLastHnd[i] = NULL;\n            mStaticCnt[i] = 0;\n            continue;\n        }\n        hwc_layer_1_t* layer = &list->hwLayers[i];\n        if(layer->handle != mLastHnd[i] || layerUpdating(layer))\n            mStaticCnt[i] = 0;\n        else if(mStaticCnt[i] < kStaticFrames)\n            mStaticCnt[i]++;\n        mLastHnd[i] = layer->handle;\n    }\n}\n',
+        'hwc_mdpcomp.cpp: static counts',
+    )
+    patch_file(
+        SRC / 'hardware/qcom-caf/msm8974/display/libhwcomposer/hwc_mdpcomp.cpp',
+        'LOS21-UL: track static layers',
+        '    //Do not cache the information for next draw cycle.\n    if(numLayers > MAX_NUM_APP_LAYERS or (!numLayers)) {\n',
+        '    /* LOS21-UL: track static layers */\n    if(numLayers > 0 && numLayers <= MAX_NUM_APP_LAYERS)\n        updateStaticCounts(ctx, list);\n\n    //Do not cache the information for next draw cycle.\n    if(numLayers > MAX_NUM_APP_LAYERS or (!numLayers)) {\n',
+        'hwc_mdpcomp.cpp: call updateStaticCounts',
+    )
+    patch_file(
+        SRC / 'hardware/qcom-caf/msm8974/display/libhwcomposer/hwc_mdpcomp.cpp',
+        'LOS21-UL: cache only long-static layers',
+        '        hwc_layer_1_t * layer = &list->hwLayers[i];\n        if (!layerUpdating(layer)) {\n',
+        '        hwc_layer_1_t * layer = &list->hwLayers[i];\n        /* LOS21-UL: cache only long-static layers */\n        if (!layerUpdating(layer) && mStaticCnt[i] >= kStaticFrames) {\n',
+        'hwc_mdpcomp.cpp: cache only long-static layers',
+    )
+
+    print("=== CPU: 4 cores online, tuned interactive governor ===")
+    gov = "/sys/devices/system/cpu/cpufreq/interactive"
+    cpu_tune = (
+        "    rm /data/system/default_values\n"
+        "    # LOS21-UL: keep all 4 cores online. mpdecision unplugs 2 of them\n"
+        "    # during UI frames while the CPU is already at its top clock.\n"
+        "    stop mpdecision\n"
+        "    write /sys/devices/system/cpu/cpu1/online 1\n"
+        "    write /sys/devices/system/cpu/cpu2/online 1\n"
+        "    write /sys/devices/system/cpu/cpu3/online 1\n"
+        "    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor interactive\n"
+        "    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 300000\n"
+        "    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 1190400\n"
+        f"    write {gov}/boost 0\n"
+        f"    write {gov}/boostpulse_duration 120000\n"
+        f"    write {gov}/go_hispeed_load 50\n"
+        f"    write {gov}/hispeed_freq 1190400\n"
+        f"    write {gov}/above_hispeed_delay 0\n"
+        f"    write {gov}/min_sample_time 60000\n"
+        f"    write {gov}/timer_rate 10000\n"
+        f"    write {gov}/timer_slack 20000\n"
+        f"    write {gov}/io_is_busy 1\n"
+        f"    write {gov}/target_loads 65\n"
+        f"    write {gov}/sync_freq 787200\n"
+        f"    write {gov}/up_threshold_any_cpu_load 50\n"
+        f"    write {gov}/up_threshold_any_cpu_freq 998400\n"
+        "    # PowerHAL would reset these on every screen wake: make them\n"
+        "    # read-only for it, but keep boostpulse writable.\n"
+        "    chown root root /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq\n"
+    )
+    for f in ("boost", "go_hispeed_load", "hispeed_freq", "above_hispeed_delay",
+              "min_sample_time", "timer_rate", "target_loads"):
+        cpu_tune += f"    chown root root {gov}/{f}\n    chmod 0444 {gov}/{f}\n"
+    patch_file(
+        SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc",
+        "LOS21-UL: keep all 4 cores online",
+        "    rm /data/system/default_values\n    start mpdecision\n",
+        cpu_tune,
+        "init.qcom.rc (4 cores online, tuned interactive)",
     )
 
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")
