@@ -959,7 +959,7 @@ fn with_caller_context<T>(
         "    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 300000\n"
         "    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 1190400\n"
         f"    write {gov}/boost 0\n"
-        f"    write {gov}/boostpulse_duration 120000\n"
+        f"    write {gov}/boostpulse_duration 180000\n"
         f"    write {gov}/go_hispeed_load 50\n"
         f"    write {gov}/hispeed_freq 1190400\n"
         f"    write {gov}/above_hispeed_delay 0\n"
@@ -976,15 +976,229 @@ fn with_caller_context<T>(
         "    chown root root /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq\n"
         "    chmod 0444 /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq\n"
     )
-    for f in ("boost", "go_hispeed_load", "hispeed_freq", "above_hispeed_delay",
+    for f in ("go_hispeed_load", "hispeed_freq", "above_hispeed_delay",
               "min_sample_time", "timer_rate", "target_loads"):
         cpu_tune += f"    chown root root {gov}/{f}\n    chmod 0444 {gov}/{f}\n"
+    cpu_tune += f"    chown system system {gov}/boost\n    chmod 0664 {gov}/boost\n"
+    cpu_tune += f"    chown system system {gov}/boostpulse\n    chmod 0664 {gov}/boostpulse\n"
     patch_file(
         SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc",
         "LOS21-UL: keep all 4 cores online",
         "    rm /data/system/default_values\n    start mpdecision\n",
         cpu_tune,
         "init.qcom.rc (4 cores online, tuned interactive)",
+    )
+
+    print("=== No-SIM Wi-Fi-only + disable bring-up eMMC logcatd/traced ===")
+    # Drop telephony feature XMLs (Wi-Fi-only device: no SIM used -> skips MmsServiceBroker,
+    # hides empty signal icon, avoids TeleService/com.android.phone persistent 38 MB RSS & ANRs)
+    msm_mk = SRC / "device/motorola/msm8226-common/msm8226.mk"
+    mk_txt = msm_mk.read_text()
+    mk_changed = False
+    for drop_line in (
+        "    frameworks/native/data/etc/android.hardware.telephony.cdma.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.cdma.xml \\\n",
+        "    frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \\\n",
+        "    persist.traced.enable=1 \\\n",
+        "    persist.traced.enable=0 \\\n",
+        "    persist.logd.logpersistd=logcatd \\\n",
+        "    persist.logd.logpersistd.buffer=all \\\n",
+        "    persist.logd.logpersistd.size=20\n",
+    ):
+        if drop_line in mk_txt:
+            mk_txt = mk_txt.replace(drop_line, "", 1)
+            mk_changed = True
+    # Clean trailing backslash left if persist.logd.logpersistd.size=20 was the last prop line
+    if "    persist.logd.size=4M \\\nendif" in mk_txt:
+        mk_txt = mk_txt.replace("    persist.logd.size=4M \\\nendif", "    persist.logd.size=256K\nendif", 1)
+        mk_changed = True
+    elif "    persist.logd.size=4M \\\n" in mk_txt:
+        mk_txt = mk_txt.replace("    persist.logd.size=4M \\\n", "    persist.logd.size=256K \\\n", 1)
+        mk_changed = True
+    if mk_changed:
+        msm_mk.write_text(mk_txt)
+        print("  [PATCHED] msm8226.mk (no-SIM telephony XMLs, logd 256K, drop logcatd/traced)")
+    else:
+        print("  [SKIP]    msm8226.mk (no-SIM/logd/traced already patched)")
+
+    # Disable cellular RIL/modem HALs & daemons (keep rmt_storage/rfs_access/wcnss-service for Wi-Fi)
+    patch_file(
+        SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc",
+        "    # LOS21-UL: no-SIM netmgrd disabled",
+        "service netmgrd /vendor/bin/netmgrd\n    class main\n",
+        "service netmgrd /vendor/bin/netmgrd\n    class main\n    # LOS21-UL: no-SIM netmgrd disabled\n    disabled\n",
+        "init.qcom.rc (netmgrd disabled)",
+    )
+    patch_file(
+        SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc",
+        "    # LOS21-UL: no-SIM qmuxd disabled",
+        "service qmuxd /vendor/bin/qmuxd\n    class main\n",
+        "service qmuxd /vendor/bin/qmuxd\n    class main\n    # LOS21-UL: no-SIM qmuxd disabled\n    disabled\n",
+        "init.qcom.rc (qmuxd disabled)",
+    )
+    patch_file(
+        SRC / "device/motorola/msm8226-common/radio/radio/android.hardware.radio@1.4-service.msm8226.rc",
+        "    # LOS21-UL: no-SIM radio HAL disabled",
+        "    class hal\n",
+        "    class hal\n    # LOS21-UL: no-SIM radio HAL disabled\n    disabled\n",
+        "radio@1.4-service.msm8226.rc (disabled)",
+    )
+    patch_file(
+        SRC / "device/motorola/msm8226-common/radio/config/android.hardware.radio.config@1.1-service.msm8226.rc",
+        "    # LOS21-UL: no-SIM radio config HAL disabled",
+        "    class hal\n",
+        "    class hal\n    # LOS21-UL: no-SIM radio config HAL disabled\n    disabled\n",
+        "radio.config@1.1-service.msm8226.rc (disabled)",
+    )
+    patch_file(
+        SRC / "hardware/ril/rild/rild.rc",
+        "    # LOS21-UL: no-SIM rild disabled",
+        "    class main\n",
+        "    class main\n    # LOS21-UL: no-SIM rild disabled\n    disabled\n",
+        "hardware/ril/rild/rild.rc (disabled)",
+    )
+
+    print("=== PowerHAL: direct interactive boost/boostpulse on LAUNCH & INTERACTION ===")
+    # Ensure already-patched init.qcom.rc exposes boost/boostpulse to PowerHAL (system)
+    # and raises boostpulse_duration to 180 ms (~11 UI frames per touch).
+    init_qcom = SRC / "device/motorola/msm8226-common/rootdir/etc/init.qcom.rc"
+    iq_txt = init_qcom.read_text()
+    iq_changed = False
+    if f"    write {gov}/boostpulse_duration 120000\n" in iq_txt:
+        iq_txt = iq_txt.replace(
+            f"    write {gov}/boostpulse_duration 120000\n",
+            f"    write {gov}/boostpulse_duration 180000\n",
+            1,
+        )
+        iq_changed = True
+    old_boost_ro = f"    chown root root {gov}/boost\n    chmod 0444 {gov}/boost\n"
+    new_boost_rw = (
+        f"    chown system system {gov}/boost\n    chmod 0664 {gov}/boost\n"
+        f"    chown system system {gov}/boostpulse\n    chmod 0664 {gov}/boostpulse\n"
+    )
+    if old_boost_ro in iq_txt:
+        iq_txt = iq_txt.replace(old_boost_ro, new_boost_rw, 1)
+        iq_changed = True
+    if iq_changed:
+        init_qcom.write_text(iq_txt)
+        print("  [PATCHED] init.qcom.rc (boost/boostpulse writable by PowerHAL, 180ms pulse)")
+    else:
+        print("  [SKIP]    init.qcom.rc (PowerHAL boost permissions already updated)")
+
+    # Wire POWER_HINT_LAUNCH -> interactive/boost (4x 1.19 GHz + 533 MHz DDR for
+    # entire app launch) and POWER_HINT_INTERACTION -> interactive/boostpulse.
+    # Stock power-8226.c returned HINT_NONE and failed calling missing perfd.
+    patch_file(
+        SRC / "vendor/qcom/opensource/power/power-8226.c",
+        "LOS21-UL: direct interactive boost/boostpulse",
+        """int power_hint_override(power_hint_t hint, void* data) {
+    int ret_val = HINT_NONE;
+    switch (hint) {
+        case POWER_HINT_VIDEO_ENCODE:
+            ret_val = process_video_encode_hint(data);
+            break;
+        case POWER_HINT_VIDEO_DECODE:
+            ret_val = process_video_decode_hint(data);
+            break;
+        default:
+            break;
+    }
+    return ret_val;
+}""",
+        """/* LOS21-UL: direct interactive boost/boostpulse without missing perfd */
+#define INTERACTIVE_BOOST_PATH      "/sys/devices/system/cpu/cpufreq/interactive/boost"
+#define INTERACTIVE_BOOSTPULSE_PATH "/sys/devices/system/cpu/cpufreq/interactive/boostpulse"
+
+static int process_launch_boost_8226(void* data) {
+    sysfs_write(INTERACTIVE_BOOST_PATH, data ? (char*)"1" : (char*)"0");
+    return HINT_HANDLED;
+}
+
+static int process_interaction_boost_8226(void* data) {
+    (void)data;
+    sysfs_write(INTERACTIVE_BOOSTPULSE_PATH, (char*)"1");
+    return HINT_HANDLED;
+}
+
+int power_hint_override(power_hint_t hint, void* data) {
+    int ret_val = HINT_NONE;
+    switch (hint) {
+        case POWER_HINT_LAUNCH:
+            ret_val = process_launch_boost_8226(data);
+            break;
+        case POWER_HINT_INTERACTION:
+            ret_val = process_interaction_boost_8226(data);
+            break;
+        case POWER_HINT_VIDEO_ENCODE:
+            ret_val = process_video_encode_hint(data);
+            break;
+        case POWER_HINT_VIDEO_DECODE:
+            ret_val = process_video_decode_hint(data);
+            break;
+        default:
+            break;
+    }
+    return ret_val;
+}""",
+        "power-8226.c (direct LAUNCH boost & INTERACTION boostpulse)",
+    )
+    patch_file(
+        SRC / "vendor/qcom/opensource/power/power-8226.c",
+        "/* LOS21-UL: ensure boost cleared on screen off */",
+        """    if (!on) {
+        /* Display off */""",
+        """    if (!on) {
+        /* Display off */
+        /* LOS21-UL: ensure boost cleared on screen off */
+        sysfs_write(INTERACTIVE_BOOST_PATH, (char*)"0");""",
+        "power-8226.c (clear interactive boost on screen off)",
+    )
+
+    print("=== Cold-start & RAM tuning: skip SplashScreen overhead, EGL 10-bit probe, 16m heapstart, 512M ZRAM ===")
+    # On 2014 Cortex-A7 + Adreno 305, SystemUI allocating a 3.7 MB 720p SplashScreen
+    # buffer + animating a 177ms placeholder transition steals CPU & GPU right during
+    # app cold-start (+150-180ms launch delay). Live-toggleable via persist.sys.titan.no_splash.
+    patch_file(
+        SRC / "frameworks/base/services/core/java/com/android/server/wm/ActivityRecord.java",
+        "persist.sys.titan.no_splash",
+        """        if (mTaskOverlay) {
+            // We don't show starting window for overlay activities.
+            return;
+        }""",
+        """        if (mTaskOverlay || android.os.SystemProperties.getBoolean("persist.sys.titan.no_splash", true)) {
+            // We don't show starting window for overlay activities or low-RAM fast-launch mode.
+            return;
+        }""",
+        "ActivityRecord.java (skip redundant SplashScreen starting window)",
+    )
+    # Adreno 305 only supports 8-bit RGBA; skip pointless 101010-2 EGL config probe
+    # that stalls and logs EGL_BAD_ATTRIBUTE during every app's first frame.
+    patch_file(
+        SRC / "frameworks/base/libs/hwui/renderthread/EglManager.cpp",
+        "LOS21-UL: skip 101010-2 probe",
+        """    mEglConfig1010102 = load1010102Config(mEglDisplay, mSwapBehavior);
+    if (mEglConfig1010102 == EGL_NO_CONFIG_KHR) {
+        ALOGW("Failed to initialize 101010-2 format, error = %s",
+              eglErrorString());
+    }""",
+        """    /* LOS21-UL: skip 101010-2 probe on 8-bit-only Adreno 305 */
+    mEglConfig1010102 = EGL_NO_CONFIG_KHR;""",
+        "EglManager.cpp (skip 10-bit EGL config probe on Adreno 305)",
+    )
+    # Raise ART initial heap start size 8m -> 16m to reduce mid-launch GC pauses
+    patch_file(
+        SRC / "device/motorola/msm8226-common/msm8226.mk",
+        "dalvik.vm.heapstartsize=16m",
+        "    dalvik.vm.heapstartsize=8m \\\n",
+        "    dalvik.vm.heapstartsize=16m \\\n",
+        "msm8226.mk (dalvik.vm.heapstartsize 8m -> 16m)",
+    )
+    # Increase ZRAM swap 384M -> 512M (lz4, 1 comp stream) to prevent LMK kills in 6-app multitasking
+    patch_file(
+        SRC / "device/motorola/msm8226-common/rootdir/etc/fstab.qcom",
+        "zramsize=536870912,max_comp_streams=1",
+        "zramsize=402653184,max_comp_streams=4",
+        "zramsize=536870912,max_comp_streams=1",
+        "msm8226-common/fstab.qcom (ZRAM 384M -> 512M, 1 stream)",
     )
 
     print("=== ALL PATCHES APPLIED SUCCESSFULLY ===")

@@ -9,7 +9,43 @@ LOCAL_OVERRIDES_PACKAGES := \
     NotoSerifCJK-Regular.ttc \
     Seedvault \
     ThemePicker \
-    Eleven
+    Eleven \
+    TeleService \
+    Updater \
+    DeviceAsWebcam \
+    SecureElement \
+    WAPPushManager \
+    NfcNci \
+    QuickAccessWallet \
+    Aperture \
+    ApertureLensLauncher \
+    CameraExtensionsProxy \
+    Stk \
+    SimAppDialog \
+    CarrierConfig \
+    CarrierDefaultApp \
+    ONS \
+    qcrilmsgtunnel \
+    ImsServiceEntitlement \
+    MmsService \
+    CellBroadcastLegacyApp \
+    CallLogBackup \
+    EmergencyInfo \
+    BasicDreams \
+    PhotoTable \
+    EasterEgg \
+    LiveWallpapersPicker \
+    PrintSpooler \
+    BuiltInPrintService \
+    PrintRecommendationService \
+    ManagedProvisioning \
+    DynamicSystemInstallationService \
+    SharedStorageBackup \
+    BackupRestoreConfirmation \
+    WallpaperBackup \
+    BookmarkProvider \
+    CompanionDeviceManager \
+    Gallery2
 LOCAL_UNINSTALLABLE_MODULE := true
 LOCAL_CERTIFICATE := PRESIGNED
 LOCAL_SRC_FILES := /dev/null

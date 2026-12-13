@@ -99,7 +99,7 @@ void vendor_load_properties()
         property_override("ro.mot.build.customerid", "retaildsdsall");
         property_override("ro.telephony.default_network", "0,1");
         property_override("ro.telephony.ril.config", "simactivation,sim2gsmonly");
-        property_override("persist.radio.multisim.config", "dsds");
+        property_override("persist.radio.multisim.config", "");
         property_override("persist.radio.dont_use_dsd", "true");
         property_override("persist.radio.plmn_name_cmp", "1");
     } else if (radio == "0x6") {
@@ -124,7 +124,7 @@ void vendor_load_properties()
         property_override("ro.mot.build.customerid", "retbr");
         property_override("ro.telephony.default_network", "0,1");
         property_override("ro.telephony.ril.config", "simactivation,sim2gsmonly");
-        property_override("persist.radio.multisim.config", "dsds");
+        property_override("persist.radio.multisim.config", "");
         property_override("persist.radio.dont_use_dsd", "true");
         property_override("persist.radio.plmn_name_cmp", "1");
     }

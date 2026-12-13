@@ -59,7 +59,6 @@ ifneq ($(TARGET_BUILD_VARIANT),user)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/bin/titan_bringup_dump.sh:$(TARGET_COPY_OUT_VENDOR)/bin/titan_bringup_dump.sh \
     $(LOCAL_PATH)/rootdir/etc/init.titan.bringup.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.titan.bringup.rc
-PRODUCT_SYSTEM_PROPERTIES += persist.adb.trace_mask=all
 endif
 
 # dex2oat-Xmx is lowered in init.target.rc (see there).

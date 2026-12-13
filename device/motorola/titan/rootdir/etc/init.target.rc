@@ -32,14 +32,96 @@ on post-fs
     # runtime: a build-time value would duplicate default_art_config's.
     setprop dalvik.vm.dex2oat-Xmx 256m
 
+    # Enable Zygote USAP pre-forked worker pool (1 lightweight COW worker, 250ms refill)
+    # to eliminate synchronous fork() from every cold app launch while minimizing RAM cost.
+    setprop dalvik.vm.usap_pool_enabled true
+    setprop dalvik.vm.usap_pool_size_min 1
+    setprop dalvik.vm.usap_pool_size_max 1
+    setprop dalvik.vm.usap_refill_threshold 1
+    setprop dalvik.vm.usap_pool_refill_delay_ms 250
+
 on post-fs-data
     # Create directory for titan sensors
     mkdir /data/misc/sensor 0775 input input
+
+    # Clear stale bring-up logging/tracing persist properties on dirty flashes
+    # (prevents continuous 2 MB/min eMMC logcatd writes and 4 MB logd ring buffers)
+    setprop persist.adb.trace_mask ""
+    setprop persist.logd.logpersistd ""
+    setprop persist.logd.size 256K
+    setprop persist.traced.enable 0
+    setprop persist.radio.multisim.config ""
+    setprop persist.device_config.runtime_native.usap_pool_enabled true
+    setprop persist.device_config.runtime_native.usap_pool_size_min 1
+    setprop persist.device_config.runtime_native.usap_pool_size_max 1
+    setprop persist.device_config.runtime_native.usap_refill_threshold 1
+    setprop persist.device_config.runtime_native.usap_pool_refill_delay_ms 250
+    setprop persist.sys.titan.no_splash 1
 
 on boot
     # titan/thea  sensors
     chown root input /sys/class/sig_sensor/g_sensor/en_sig_motion
     chown root input /sys/class/srot_sensor/g_sensor/en_disp_rotation
+
+    # Unlock real SCHED_FIFO (sys.use_fifo_ui=1) on Linux 3.4 CONFIG_RT_GROUP_SCHED:
+    # child cgroups default to rt_runtime_us=0, causing ActivityManagerService
+    # setRenderThread() to fail with EPERM and leaving RenderThread at nice=0.
+    # Sum = 500 + 250 + 100 + 100 = 950 ms <= parent 950000 us.
+    write /dev/cpuctl/top-app/cpu.rt_runtime_us 500000
+    write /dev/cpuctl/rt/cpu.rt_runtime_us 250000
+    write /dev/cpuctl/foreground/cpu.rt_runtime_us 100000
+    write /dev/cpuctl/system/cpu.rt_runtime_us 100000
+
+    # Balanced CPU share hierarchy (8:1 top-app vs background so ContentProviders aren't starved)
+    write /dev/cpuctl/top-app/cpu.shares 8192
+    write /dev/cpuctl/foreground/cpu.shares 4096
+    write /dev/cpuctl/system-background/cpu.shares 2048
+    write /dev/cpuctl/background/cpu.shares 1024
+    write /dev/cpuctl/dex2oat/cpu.shares 256
+
+    # Reduce eMMC read amplification on random 4K DEX/ODEX/SO cold-start faults
+    write /sys/block/mmcblk0/queue/read_ahead_kb 128
+    write /sys/block/dm-0/queue/read_ahead_kb 128
+    write /sys/block/dm-1/queue/read_ahead_kb 128
+    write /sys/block/mmcblk0/queue/iostats 0
+
+    # No-SIM Wi-Fi-only optimization: keep cellular RIL/modem daemons and
+    # tracing/logpersistd stopped (keep rmt_storage, rfs_access, wcnss-service for Wi-Fi)
+    stop vendor.ril-daemon
+    stop ril-daemon
+    stop ril-daemon1
+    stop vendor.radio-1-4-msm8226
+    stop vendor.radio-config-hal-1-1
+    stop netmgrd
+    stop qmuxd
+    stop logcatd
+    stop traced
+    stop traced_probes
+
+on property:sys.boot_completed=1
+    write /dev/cpuctl/top-app/cpu.rt_runtime_us 500000
+    write /dev/cpuctl/rt/cpu.rt_runtime_us 250000
+    write /dev/cpuctl/foreground/cpu.rt_runtime_us 100000
+    write /dev/cpuctl/system/cpu.rt_runtime_us 100000
+    write /dev/cpuctl/top-app/cpu.shares 8192
+    write /dev/cpuctl/foreground/cpu.shares 4096
+    write /dev/cpuctl/system-background/cpu.shares 2048
+    write /dev/cpuctl/background/cpu.shares 1024
+    write /dev/cpuctl/dex2oat/cpu.shares 256
+    write /sys/block/mmcblk0/queue/read_ahead_kb 128
+    write /sys/block/dm-0/queue/read_ahead_kb 128
+    write /sys/block/dm-1/queue/read_ahead_kb 128
+    write /sys/block/mmcblk0/queue/iostats 0
+    stop vendor.ril-daemon
+    stop ril-daemon
+    stop ril-daemon1
+    stop vendor.radio-1-4-msm8226
+    stop vendor.radio-config-hal-1-1
+    stop netmgrd
+    stop qmuxd
+    stop logcatd
+    stop traced
+    stop traced_probes
 
 # Services start here
 

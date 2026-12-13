@@ -160,14 +160,26 @@ Harness: `.perf-bench/los21/run_bench.py` (17 interazioni a frame + 13 avvii app
 | 06 | zram con 4 stream di compressione | REVERT: regressioni diffuse, +78 MB di RAM idle |
 | 07 | HWC2On1Adapter: inoltro della surface damage + composizione MDP basata su cache prima di quella basata sul carico | superata dalla 08 (digitazione p50 24→53 ms) |
 | 08 | Come la 07, ma in cache solo i layer statici da ≥20 frame | **KEEP**: pannello volume p50 46→14 ms, avvio a freddo Impostazioni −25%, Browser −40%, digitazione p99 101→69 ms |
+| 09 | `vmalloc=240M` (kernel cmdline, +164 MB LowMem / −164 MB HighMem) | REVERT (harness v3): riduce `VmallocChunk` a 50 MB; tutti gli 11 cold-start +5..+13%, RAM idle +30 MB, multitask 0→8/18 LMK kill |
+| 10 | Rimozione `config_defaultPinnerServiceFiles` (116→9.5 MB Mlocked) | REVERT: su Linux 3.4 senza MGLRU `kswapd0` sfratta il codice eseguibile di `framework`/`services`/`boot*.oat` entrando in spirale di refault (27m45s CPU); cold-start +100..+225% |
+| 11 | Profilo No-SIM Wi-Fi-only (`TeleService`/RIL/qmuxd/netmgrd rimossi), stop `logcatd`/`traced`/`adb.trace_mask`, `logd` 4M→256K, 36 APK bloat/no-hardware rimossi | **KEEP**: RAM idle −38 MB, picco −43 MB, swap idle dimezzato (192→93 MB), 11/11 cold-start più veloci, `settings-page-open` −33%, `contacts-scroll` −34%, `multitask` −28%, `super` −70 MB |
+| 12 | Fix `CONFIG_RT_GROUP_SCHED` (`/dev/cpuctl/*/cpu.rt_runtime_us`, sblocca vero `SCHED_FIFO` per UI + `RenderThread`) + `cpu.shares` + fix `power-8226.c` (`LAUNCH`→`boost`, `INTERACTION`→`boostpulse` 180 ms) + Zygote **USAP Pool** + eMMC `read_ahead=128KB`/`iostats=0` | **KEEP**: `gallery-cold` −34%, `settings-page-open` −42%, `typing` −17%, `lock-unlock` p99 −33%, `browser-webapp` 8/8 (`gfx p95` −64%), `multitask` p50 −31% / p95 −38%, swap picco 211 MB |
+| 13 | Skip `SplashScreen` starting window (`ActivityRecord.java`, toggle `persist.sys.titan.no_splash=1`) + skip probe EGL 10-bit Adreno 305 (`EglManager.cpp`) + `heapstartsize=16m` + **ZRAM 512 MB** (LZ4, 1 stream) + USAP 1 worker/250 ms + `cpu.shares` 8:1 | **KEEP**: **11/11 cold-start −13.5..−48.8% (media −23.9% p50, −28.7% p95)** — `recorder` **486 ms (< 500 ms!)**, `gallery` 551 ms (−49%), `contacts` 615 ms (−33%), `browser` 1424 ms (−20%), `settings-page-open` 374 ms (**−53.5%**), `warm-start` 107 ms (−26%), `multitask` 999 ms (**−43.5%**), SystemUI `shade`/`notif`/`lock` −9.5..−11.6%, RAM picco −49 MB, swap picco −82 MB |
 
-Integrate nella build da `scripts/apply_los21_patches.py`:
+Note tecniche verificate sperimentalmente su hardware `titan` (dicembre 2026):
+- **Overclock CPU DTB (`1.30–1.50 GHz`):** testato su `speed0-bin-v2` con loop di calcolo puro (`awk`) — `1190.4 MHz` = 7002 ms vs `1497.6 MHz` = 6887 ms (+1.6% = ~1209.6 MHz, `L=63`). Il PLL `APCS_SH_PLL` dell'MSM8226 è hardware-locked da Qualcomm in silicio a ~1.20 GHz (revertito per evitare OC finto).
+- **ART `speed-profile` vs full `speed`:** su 884 MB RAM la compilazione full `-m speed` ha peggiorato 4/5 cold-start del +17..+52% per l'espansione 4× degli `.odex` in page-cache; `speed-profile` resta la strategia ottimale.
+
+Integrate nella build da `scripts/apply_los21_patches.py` e `device/motorola/titan/`:
 - patch HWC in `hardware/qcom-caf/msm8974/display/libhwcomposer` e `hardware/interfaces/graphics/composer/2.1/utils/hwc2on1adapter`;
-- tuning CPU nel blocco `sys.boot_completed` di `init.qcom.rc` (al posto di `start mpdecision`).
+- tuning CPU/PowerHAL in `init.qcom.rc` e `vendor/qcom/opensource/power/power-8226.c`;
+- profilo No-SIM Wi-Fi-only + debloat 36 APK + stop `logcatd`/`traced` (`msm8226.mk`, `init.target.rc`, `init_titan.cpp`, `removepackages/Android.mk`, `overlay/.../config.xml`);
+- scheduler real-time `SCHED_FIFO` + `cpu.shares` + USAP pool + eMMC `read_ahead=128KB` + ZRAM 512 MB (`init.target.rc`, `fstab.qcom`, `msm8226.mk`);
+- skip `SplashScreen` starting window (`ActivityRecord.java`) e skip probe EGL 10-bit (`EglManager.cpp`).
 
-La strategia di dexopt resta quella standard (verify al primo boot, `bg-dexopt` speed-profile in idle e in carica).
+La strategia di dexopt resta `bg-dexopt` `speed-profile` (verifica al primo boot, profilatura incrementale in idle).
 
-Le scene con molta animazione (tendina notifiche, Quick Settings, ~42–46 ms/frame) sono limitate dal lavoro GPU/driver di SystemUI (HWUI su Adreno 305). Non dipendono dalla composizione: nessuna modifica HWC/SurfaceFlinger le ha cambiate.
+Le scene più pesanti di SystemUI (`shade-pull` 38 ms, `quick-settings` 42 ms, `lock-unlock` 61 ms) hanno guadagnato ~10–12% in Iter 11–13 grazie a `SCHED_FIFO` + `PowerHAL` + meno swap; il residuo è legato al tetto hardware della GPU Adreno 305 a 450 MHz con 720p a piena qualità visiva.
 
 ---
 
